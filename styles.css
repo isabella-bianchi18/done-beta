@@ -75,7 +75,7 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 /* task cards: old .tcard, whole card in the category colour */
 .sw { position: relative; margin-bottom: 8px; border-radius: var(--radius); overflow: hidden; }
 .sw .lay { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 18px; font-weight: 700; color: var(--on-accent); opacity: 0; }
-.sw .lay.plan { background: var(--accent); justify-content: center; right: auto; width: 80px; padding: 0; font-size: .75rem; } .sw .lay.pin { background: #f59e0b; justify-content: center; left: auto; width: 80px; padding: 0; font-size: .75rem; } /* MR-33: an 80 px strip under the card, as in the old app */
+.sw .lay.plan { background: var(--accent); justify-content: center; right: auto; width: calc(80px + var(--radius)); padding: 0 var(--radius) 0 0; font-size: .75rem; border-radius: var(--radius); } .sw .lay.pin { background: #f59e0b; justify-content: center; left: auto; width: calc(80px + var(--radius)); padding: 0 0 0 var(--radius); font-size: .75rem; border-radius: var(--radius); } /* MR-33: an 80 px strip under the card, as in the old app; it runs one corner radius further under the card, with the card's rounded corners, so no white shows under the card's corners at any swipe distance */
 .sw.drop-before { box-shadow: inset 0 3px 0 var(--accent-dark); } .sw.drop-after { box-shadow: inset 0 -3px 0 var(--accent-dark); }
 .card { position: relative; background: var(--accent-soft); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: pointer; }
 .card.tint-growth { background: var(--growth-tint); } .card.tint-home { background: var(--home-tint); } .card.tint-work { background: var(--work-tint); }
@@ -112,7 +112,7 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 .later { text-align: center; padding: 60px 20px; color: var(--dim); } .later b { color: var(--text); font-size: 1.2rem; }
 
 /* bottom nav: old .bnav / .nbtn with the underline */
-nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; background: var(--card); border-top: 1px solid var(--border); z-index: 20; padding: 8px 0 env(safe-area-inset-bottom, 0px); box-shadow: 0 -1px 4px rgba(0, 0, 0, .03); } /* MR-29: only the home-indicator inset, no 20 px floor (the old app had no inset at all, so its floor never added to one) */
+nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; background: var(--card); border-top: 1px solid var(--border); z-index: 20; padding: 8px 0 8px; box-shadow: 0 -1px 4px rgba(0, 0, 0, .03); } /* MR-29: only the home-indicator inset, no 20 px floor (the old app had no inset at all, so its floor never added to one) */
 nav button { flex: 1; max-width: 120px; background: none; border: none; padding: 8px 4px; font-size: .7rem; color: var(--dim); cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; position: relative; }
 nav button i { display: block; font-style: normal; font-size: 1.3rem; }
 nav button.on { color: var(--accent-dark); font-weight: 700; }
@@ -124,7 +124,7 @@ nav button.on::after { content: ''; position: absolute; bottom: 0; left: 25%; ri
 .group .drag-placeholder { margin-left: 17px; }
 
 /* toasts: the old pill toast with a yellow Undo */
-#toasts { position: fixed; left: 0; right: 0; bottom: calc(81px + env(safe-area-inset-bottom)); z-index: 60; display: flex; justify-content: center; pointer-events: none; }
+#toasts { position: fixed; left: 0; right: 0; bottom: 89px; z-index: 60; display: flex; justify-content: center; pointer-events: none; }
 /* Review should-fix 1: over the page, a toast sits on a strip in the page colour, just above the bottom tabs, so no
    card button can show half under it and be tapped by mistake; while it shows, the page gets room to scroll clear of it. */
 #toasts:has(.toast) { background: var(--bg); padding: 6px 0; pointer-events: auto; }
@@ -285,14 +285,14 @@ svg .run { fill: none; stroke: var(--dim); stroke-width: 2; vector-effect: non-s
 .tsum { overflow-wrap: anywhere; }
 .sugs { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .sug { text-align: left; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 10px; padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
-#tbar { position: fixed; left: 50%; transform: translateX(-50%); width: min(448px, calc(100% - 32px)); bottom: calc(77px + env(safe-area-inset-bottom)); z-index: 55; display: flex; align-items: center; gap: 8px; background: var(--accent-dark); color: #fff; border-radius: 14px; padding: 8px 10px 8px 14px; box-shadow: var(--shadow); cursor: pointer; }
+#tbar { position: fixed; left: 50%; transform: translateX(-50%); width: min(448px, calc(100% - 32px)); bottom: 85px; z-index: 55; display: flex; align-items: center; gap: 8px; background: var(--accent-dark); color: #fff; border-radius: 14px; padding: 8px 10px 8px 14px; box-shadow: var(--shadow); cursor: pointer; }
 #tbar[hidden] { display: none; }
 #tbar .tb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: .9rem; }
 #tbar .tb-time { font-variant-numeric: tabular-nums; font-weight: 700; }
 #tbar button { flex: none; border: none; background: rgba(255, 255, 255, .22); color: #fff; border-radius: 10px; width: 38px; height: 34px; font-size: .95rem; cursor: pointer; }
 body.has-timer .app { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
 body.has-timer:has(#toasts .toast) .app { padding-bottom: calc(230px + env(safe-area-inset-bottom)); }
-body.has-timer:not(.sheet-open) #toasts { bottom: calc(133px + env(safe-area-inset-bottom)); }
+body.has-timer:not(.sheet-open) #toasts { bottom: 141px; }
 /* Timers (slice 3, step 3.3): Pomodoro */
 .tphase { text-align: center; font-weight: 700; font-size: 1.05rem; color: var(--dim); }
 .tover { text-align: center; font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent-dark); margin: 6px 0; }
@@ -323,3 +323,7 @@ button { touch-action: manipulation; }
 #chips .chip { padding: 4px 0; border-width: 1.5px; }
 #chips .chip b { letter-spacing: -.1px; }
 @media (max-width: 420px) { #chips .chip b { font-size: 11px; letter-spacing: -.35px; word-spacing: -1.5px; } #chips .row { gap: 2px; } #chips .chip { border-width: 1px; } } /* 11 px is the smallest legible size; at 320 px the type chips still don't fit (see MR-35) */
+
+/* MR-34 (Isabella: nothing selectable anywhere): no text selection or iOS copy / paste callout in the whole app; only fields stay selectable */
+html, body, body * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }

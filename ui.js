@@ -446,6 +446,7 @@ function planDown(e, row) {
   PG.timer = setTimeout(() => { if (PG !== mine) return; PG.g = C.gestureHold(PG.g); if (PG.g.mode === 'drag') { planDragStart(); planDragMove(PG.x, PG.y); } }, C.HOLD_MS);
 }
 function planDragStart() {
+  clearSelection(); // MR-34: iOS may have started a selection during the hold
   const row = PG.row, r = row.getBoundingClientRect();
   const cl = row.cloneNode(true); cl.removeAttribute('data-prow'); cl.classList.add('drag-clone', 'pclone');
   Object.assign(cl.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
@@ -1770,6 +1771,7 @@ function onPointerDown(e) {
 const dragItem = (n, inGroup) => !!n && (n.matches('.sw[data-id]') || (!inGroup && n.matches('.group')));
 function neighbour(el, dir, skip) { let n = el[dir]; while (n && (n === skip || n.classList.contains('drag-placeholder') || !dragItem(n, false))) n = n[dir]; return n; }
 function startDrag() {
+  clearSelection(); // MR-34
   const sw = G.sw;
   if (sw.dataset.noswipe || sw.dataset.resting) { G.g = Object.assign({}, G.g, { mode: 'none' }); return; } // archived and resting cards don't reorder
   const r = sw.getBoundingClientRect();
@@ -1815,8 +1817,8 @@ function onPointerMove(e) {
   if (G.g.mode === 'swipe' && !G.sw.dataset.noswipe && !G.sw.dataset.resting) {
     const dx = Math.max(-80, Math.min(80, G.g.dx)); // MR-33 (old app): the card moves at most 80 px, showing a strip; past 50 px on release the action runs and it snaps back
     G.cardEl.style.transition = 'none'; G.cardEl.style.transform = 'translateX(' + dx + 'px)';
-    G.sw.querySelector('.lay.plan').style.opacity = dx > 0 ? Math.min(1, dx / 40) : 0;
-    G.sw.querySelector('.lay.pin').style.opacity = dx < 0 ? Math.min(1, -dx / 40) : 0;
+    G.sw.querySelector('.lay.plan').style.opacity = dx > 0 ? 1 : 0; // MR-33: solid from the first pixel, so nothing pale shows under the card's corners
+    G.sw.querySelector('.lay.pin').style.opacity = dx < 0 ? 1 : 0;
   }
 }
 // While a card is lifted, stop the page from scrolling under the finger (the card allows vertical panning otherwise).
@@ -1955,8 +1957,9 @@ function onChange(e) {
     r.readAsText(f);
   }
 }
+function clearSelection() { const s = window.getSelection && window.getSelection(); if (s && s.rangeCount && !(document.activeElement && document.activeElement.matches('input,textarea,[contenteditable]'))) s.removeAllRanges(); }
 function onContext(e) {
-  const prw = e.target.closest('#planlist .prow'); if (prw) { e.preventDefault(); return planRowTap(prw); } // laptop: right-click a plan row
+  const prw = e.target.closest('#planlist .prow'); if (prw) { e.preventDefault(); if (lastPointerType !== 'mouse' || PG) return; return planRowTap(prw); } // laptop: right-click a plan row; MR-34: a touch long-press is a hold, never a menu
   const chipEl = e.target.closest('.chip'); if (chipEl) { e.preventDefault(); return; }
   const sw = e.target.closest('.sw[data-id]');
   if (!sw) return;
@@ -1991,7 +1994,8 @@ async function boot() {
   document.addEventListener('touchmove', onTouchMove, { passive: false });
   // MR-34: holding a card, plan row or On deck row never starts a text selection or the copy / paste callout;
   // fields and notes stay selectable
-  document.addEventListener('selectstart', e => { const el = e.target.nodeType === 1 ? e.target : e.target.parentElement; if (el && el.closest('.card,.prow,.pdeck,.srow') && !el.closest('input,textarea,[contenteditable]')) e.preventDefault(); });
+  document.addEventListener('selectstart', e => { const el = e.target.nodeType === 1 ? e.target : e.target.parentElement; if (!el || !el.closest('input,textarea,[contenteditable]')) e.preventDefault(); }); // MR-34: nothing but fields ever starts a selection
+  document.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' && !e.target.closest('input,textarea,[contenteditable]')) clearSelection(); }, true);
   document.addEventListener('keydown', onStepKey);
   document.addEventListener('focusout', e => { const rn = e.target.closest && e.target.closest('[data-srenamein]'); if (rn) setTimeout(() => finishRename(rn), 0); });
   document.addEventListener('click', onClick);
