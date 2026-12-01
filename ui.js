@@ -231,9 +231,11 @@ function planRowHtml(r, pid) {
   const g = r.goal ? null : C.goalProgress(S.db, t, S.viewDay, new Date(), S.viewDay);
   const pill = r.goal ? '<span class="ppill">' + esc((r.current || 0) + '/' + r.goal.target + ' ' + unit) + ((r.current || 0) >= r.goal.target ? ' ✓' : '') + '</span>'
     : g ? '<span class="ppill own">' + esc(g.current + '/' + g.target + ' ' + unit + ' ' + g.label.toLowerCase()) + (g.current >= g.target ? ' ✓' : '') + '</span>' : '';
+  const rs = t.type === 'recurring' ? recurringStatus(t, C.taskState(S.db, t, S.viewDay)) : ''; // MR-41: the card's own wording, smaller beside a goal
+  const due = rs ? '<span class="pdue' + (pill ? ' small' : '') + '">' + rs + '</span>' : '';
   return '<div class="prow' + (r.done ? ' done' : '') + '" data-prow="' + esc(t.id) + '" data-plan="' + esc(pid) + '">' +
     '<button class="ck" data-ck="' + esc(t.id) + '" aria-label="' + (r.done ? 'Done' : 'Tick') + '">✓</button>' +
-    '<span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span>' + pill + '</div>';
+    '<span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span>' + pill + due + '</div>';
 }
 function renderPlan() {
   const p = $('pane-plan'), day = S.viewDay, plans = C.plansList(S.db);
@@ -984,14 +986,17 @@ function pointsText(t) {
   if (p.mode === 'rate' && p.amount > 0 && p.per > 0) return p.amount + ' pts / ' + (t.log === 'time' ? p.per + ' min' : p.per + ' ' + (t.unit || ''));
   return '';
 }
+function recurringStatus(t, s) { // the card's recurring status, also used on plan rows (MR-41)
+  const vd = S.viewDay;
+  if (s.never) return '<span class="over">never completed</span>'; // LOOK-2: red, as the old app's --danger-dark
+  if (!s.resting && (s.dueIn === 0 || (t.dueEarlyDay === vd && s.dueIn > 0))) return '<span class="due">Due today</span>'; // MORNING-TEST: "Due early" said "Due in 3 days"
+  if (!s.resting && s.dueIn < 0) return '<span class="over">' + -s.dueIn + 'd overdue</span>';
+  if (s.dueIn > 0) return 'Due in ' + s.dueIn + ' day' + (s.dueIn === 1 ? '' : 's');
+  return '';
+}
 function infoLine(t, s, hasBar) {
   const out = [], td = today(), vd = S.viewDay;
-  if (t.type === 'recurring') {
-    if (s.never) out.push('<span class="over">never completed</span>'); // LOOK-2: red, as the old app's --danger-dark
-    else if (!s.resting && (s.dueIn === 0 || (t.dueEarlyDay === vd && s.dueIn > 0))) out.push('<span class="due">Due today</span>'); // MORNING-TEST: "Due early" said "Due in 3 days"
-    else if (!s.resting && s.dueIn < 0) out.push('<span class="over">' + -s.dueIn + 'd overdue</span>');
-    else if (s.dueIn > 0) out.push('Due in ' + s.dueIn + ' day' + (s.dueIn === 1 ? '' : 's'));
-  }
+  if (t.type === 'recurring') { const rs = recurringStatus(t, s); if (rs) out.push(rs); }
   if (s.dueDateIn != null && !s.finished) { // DUE-2
     const n = s.dueDateIn;
     out.push(n > 0 ? 'due in ' + n + ' day' + (n === 1 ? '' : 's') : n === 0 ? '<span class="due">due today</span>' : '<span class="over">overdue ' + -n + ' day' + (n === -1 ? '' : 's') + '</span>');

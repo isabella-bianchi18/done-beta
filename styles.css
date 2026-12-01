@@ -75,7 +75,7 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 /* task cards: old .tcard, whole card in the category colour */
 .sw { position: relative; margin-bottom: 8px; border-radius: var(--radius); overflow: hidden; }
 .sw .lay { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 18px; font-weight: 700; color: var(--on-accent); opacity: 0; }
-.sw .lay.plan { background: var(--accent); justify-content: center; right: auto; width: calc(80px + var(--radius)); padding: 0 var(--radius) 0 0; font-size: .75rem; border-radius: var(--radius); } .sw .lay.pin { background: #f59e0b; justify-content: center; left: auto; width: calc(80px + var(--radius)); padding: 0 0 0 var(--radius); font-size: .75rem; border-radius: var(--radius); } /* MR-33: an 80 px strip under the card, as in the old app; it runs one corner radius further under the card, with the card's rounded corners, so no white shows under the card's corners at any swipe distance */
+.sw .lay.plan { background: var(--accent); justify-content: center; right: auto; width: calc(80px + var(--radius)); padding: 0 var(--radius) 0 0; font-size: .75rem; border-radius: var(--radius) 0 0 var(--radius); } .sw .lay.pin { background: #f59e0b; justify-content: center; left: auto; width: calc(80px + var(--radius)); padding: 0 0 0 var(--radius); font-size: .75rem; border-radius: 0 var(--radius) var(--radius) 0; } /* MR-33: an 80 px strip under the card, as in the old app; it runs one corner radius further under the card, rounded only on its outer (screen-edge) corners and square under the card, so only the card's own curve shows and no white shows under the card's corners at any swipe distance */
 .sw.drop-before { box-shadow: inset 0 3px 0 var(--accent-dark); } .sw.drop-after { box-shadow: inset 0 -3px 0 var(--accent-dark); }
 .card { position: relative; background: var(--accent-soft); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: pointer; }
 .card.tint-growth { background: var(--growth-tint); } .card.tint-home { background: var(--home-tint); } .card.tint-work { background: var(--work-tint); }
@@ -327,3 +327,10 @@ button { touch-action: manipulation; }
 /* MR-34 (Isabella: nothing selectable anywhere): no text selection or iOS copy / paste callout in the whole app; only fields stay selectable */
 html, body, body * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+
+/* MR-41: a recurring task's due status on its plan row (the card's wording); smaller beside a goal pill */
+.pdue { font-size: .75rem; color: var(--dim); white-space: nowrap; } .pdue.small { font-size: .68rem; }
+.pdue .due { color: var(--warn); font-weight: 600; } .pdue .over { color: var(--danger); font-weight: 600; }
+
+/* MR-29 (0.1.2): on phones the tabs sit 10 px higher (18 px under them, about a third of the 34 px home-indicator space); the timer bar and toasts move up with them */
+@media (max-width: 700px), (hover: none) { nav { padding-bottom: 18px; } #tbar { bottom: 95px; } #toasts { bottom: 99px; } body.has-timer:not(.sheet-open) #toasts { bottom: 151px; } }
