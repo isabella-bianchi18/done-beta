@@ -205,7 +205,6 @@ svg .run { fill: none; stroke: var(--dim); stroke-width: 2; vector-effect: non-s
 .ftabs { display: flex; gap: 4px; margin: 4px 0 6px; border-bottom: 1px solid var(--border); }
 .ftabs button { flex: 1; background: none; border: none; border-bottom: 3px solid transparent; padding: 9px 6px; font-weight: 600; color: var(--dim); cursor: pointer; position: relative; }
 .ftabs button.on { color: var(--accent-dark); border-bottom-color: var(--accent-dark); }
-.advdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-dark); margin-left: 6px; vertical-align: middle; }
 
 /* More, Settings and lists: old .tlcard / .fcard */
 .menu { display: flex; flex-direction: column; gap: 0; margin-top: 12px; }
@@ -219,6 +218,9 @@ svg .run { fill: none; stroke: var(--dim); stroke-width: 2; vector-effect: non-s
 .drow { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 6px; }
 .drow span { display: block; font-size: .75rem; color: var(--dim); }
 .rrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); }
+button.rrow { width: 100%; text-align: left; background: none; border: none; border-top: 1px solid var(--border); border-radius: 0; cursor: pointer; } /* MR-43: a Recent line is one tap target */
+button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
+.drow .sec { padding: 10px 12px; } /* MR-43: Save, 📌, 🗄, 🗑, Close at the very bottom of task detail */
 .rrow b { font-size: .85rem; } .rrow span { display: block; font-size: .75rem; color: var(--dim); } .rrow .note { color: var(--text); }
 
 /* checklists (CHK-*) */
@@ -265,6 +267,8 @@ svg .run { fill: none; stroke: var(--dim); stroke-width: 2; vector-effect: non-s
 .prow .inlog { flex-basis: 100%; }
 /* Plan tab (slice 2, step 2.5): your own plans */
 .ptab.pnew { padding: 7px 14px; font-size: 1rem; }
+.ptab.drop-before { box-shadow: -4px 0 0 var(--accent-dark); } .ptab.drop-after { box-shadow: 4px 0 0 var(--accent-dark); } .ptab.lifted { opacity: .35; } /* MR-46: tab drag */
+.ptab.pmore { color: var(--dim); background: none; border: 2px dashed var(--border); } .ptab.off:not(.on) { opacity: .7; } /* MR-45: plans not running today */
 .phead { position: relative; padding-right: 84px; }
 .pmenu { position: absolute; right: 0; top: -4px; border: none; background: var(--neutral); color: var(--text); border-radius: 10px; width: 36px; height: 32px; font-size: 1.1rem; cursor: pointer; }
 .add.padd { display: block; width: 100%; margin-top: 12px; padding: 10px; }
@@ -334,3 +338,10 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 
 /* MR-29 (0.1.2): on phones the tabs sit 10 px higher (18 px under them, about a third of the 34 px home-indicator space); the timer bar and toasts move up with them */
 @media (max-width: 700px), (hover: none) { nav { padding-bottom: 18px; } #tbar { bottom: 95px; } #toasts { bottom: 99px; } body.has-timer:not(.sheet-open) #toasts { bottom: 151px; } }
+/* MR-38: a plan row's "☑ 2/5 steps" and its checklist sit on their own lines under the name */
+.prow .stepsbtn { flex-basis: calc(100% - 40px); min-width: 0; text-align: left; margin-left: 40px; padding-top: 0; }
+.prow .steplist { flex-basis: calc(100% - 40px); min-width: 0; margin: 0 0 2px 40px; }
+/* MR-51: on the laptop (wider than 700 px with a mouse) the app fills the window like the old app, 16 px from each edge;
+   phones keep the 480 px column. Popups stay centred at their own width. */
+@media (min-width: 701px) and (hover: hover) { .app { max-width: none; } }
+#sh_txt { width: 100%; box-sizing: border-box; margin-top: 8px; font: inherit; font-size: .8rem; resize: vertical; } /* MR-52: the copy-by-hand box */

@@ -225,17 +225,21 @@ function planRowsShown(v) { // PLAN-2: the category filter applies to every plan
   const cat = S.pcat || 'all', keep = r => cat === 'all' || (S.db.tasks[r.taskId] || {}).category === cat;
   return { rows: v.rows.filter(keep), also: (v.also || []).filter(keep) };
 }
+const PERIOD_WORDS = { hour: 'this hour', day: 'today', week: 'this week', month: 'this month', year: 'this year', total: 'total' }; // the card's goal-bar words, shared with plan rows
 function planRowHtml(r, pid) {
   const t = S.db.tasks[r.taskId], unit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times';
   // MR-25 (old app's planGoalLine / goalLine): the plan goal when the row has one, otherwise the task's own goal as on its card; never both
   const g = r.goal ? null : C.goalProgress(S.db, t, S.viewDay, new Date(), S.viewDay);
   const pill = r.goal ? '<span class="ppill">' + esc((r.current || 0) + '/' + r.goal.target + ' ' + unit) + ((r.current || 0) >= r.goal.target ? ' ✓' : '') + '</span>'
-    : g ? '<span class="ppill own">' + esc(g.current + '/' + g.target + ' ' + unit + ' ' + g.label.toLowerCase()) + (g.current >= g.target ? ' ✓' : '') + '</span>' : '';
+    : g ? '<span class="ppill own">' + esc(g.current + '/' + g.target + ' ' + unit + ' ' + PERIOD_WORDS[g.period]) + (g.current >= g.target ? ' ✓' : '') + '</span>' : ''; // MR-42: the card's period words ("total", not "so far")
+  // MR-38: "☑ 2/5 steps" on the row opens the same checklist as the task card, ticked right there (CHK-2: steps never finish the task)
+  const ss = C.stepsState(S.db, t, S.viewDay), sk = 'p:' + pid + ':' + t.id, open = !!S.openSteps[sk];
+  const steps = ss.length ? '<button class="stepsbtn" data-steps="' + esc(sk) + '">☑ ' + ss.filter(x => x.done).length + '/' + ss.length + ' steps ' + (open ? '▾' : '▸') + '</button>' + (open ? checklistHtml(t, 'plan') : '') : '';
   const rs = t.type === 'recurring' ? recurringStatus(t, C.taskState(S.db, t, S.viewDay)) : ''; // MR-41: the card's own wording, smaller beside a goal
   const due = rs ? '<span class="pdue' + (pill ? ' small' : '') + '">' + rs + '</span>' : '';
   return '<div class="prow' + (r.done ? ' done' : '') + '" data-prow="' + esc(t.id) + '" data-plan="' + esc(pid) + '">' +
     '<button class="ck" data-ck="' + esc(t.id) + '" aria-label="' + (r.done ? 'Done' : 'Tick') + '">✓</button>' +
-    '<span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span>' + pill + due + '</div>';
+    '<span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span>' + pill + due + steps + '</div>';
 }
 function renderPlan() {
   const p = $('pane-plan'), day = S.viewDay, plans = C.plansList(S.db);
@@ -244,13 +248,20 @@ function renderPlan() {
   const left = id => planRowsShown(viewOf(id)).rows.filter(r => !r.done).length;
   const cats = [['all', 'All', ''], ...C.CATS.map(k => [k, C.CAT_LABEL[k], CAT_ICON[k] + ' '])];
   let h = '<div class="prow4">' + cats.map(([k, l, i]) => '<button class="chip' + ((S.pcat || 'all') === k ? ' on' : '') + (k !== 'all' ? ' c-' + k : '') + '" data-pcat="' + k + '"><b>' + i + esc(l) + '</b></button>').join('') + '</div>';
-  h += '<div class="ptabs" role="tablist">' + [{ id: 'today', name: "What's on today" }].concat(plans).map(x =>
-    '<button class="ptab' + (x.id === S.ptab ? ' on' : '') + '" role="tab" data-ptab="' + esc(x.id) + '">' + esc(x.name) + '<small>' + left(x.id) + '</small></button>').join('') + '<button class="ptab pnew" data-pnew aria-label="New plan">＋</button></div>';
+  // MR-45: plans that don't run on this day are tucked behind "💤 N more" at the end of the tab row; tapping it shows them there
+  const onPlans = plans.filter(x => C.planActiveOn(x, day)), offPlans = plans.filter(x => !C.planActiveOn(x, day));
+  const offOpen = offPlans.length > 0 && (!!S.offPlans || offPlans.some(x => x.id === S.ptab));
+  const tabBtn = (x, sm, cls) => '<button class="ptab' + (cls || '') + (x.id === S.ptab ? ' on' : '') + '" role="tab" data-ptab="' + esc(x.id) + '">' + esc(x.name) + '<small>' + sm + '</small></button>';
+  h += '<div class="ptabs" role="tablist">' + [{ id: 'today', name: "What's on today" }].concat(onPlans).map(x => tabBtn(x, left(x.id))).join('') +
+    (offPlans.length ? '<button class="ptab pmore" data-poff aria-expanded="' + offOpen + '">' + (offOpen ? '💤 Hide' : '💤 ' + offPlans.length + ' more') + '<small>not today</small></button>' +
+      (offOpen ? offPlans.map(x => tabBtn(x, 'next ' + WDS[C.weekday(C.nextActiveDay(x, day))], ' off')).join('') : '') : '') +
+    '<button class="ptab pnew" data-pnew aria-label="New plan">＋</button></div>';
   const v = viewOf(S.ptab), shown = planRowsShown(v), plan = S.ptab === 'today' ? null : S.db.plans[S.ptab];
   const n = shown.rows.filter(r => r.done).length, pct = shown.rows.length ? Math.round(n / shown.rows.length * 100) : 0;
   h += '<section class="pcard" id="planlist" data-plan="' + esc(S.ptab) + '"><div class="phead"><h3>' + esc(plan ? plan.name : "What's on today") + '</h3>' +
     '<button class="pmenu" data-pmenu aria-label="Plan menu">⋯</button>' + (v.rows.some(r => !r.done) ? '<button class="prun" data-prun aria-label="Run this plan in a timer">▶</button>' : '') +
-    '<div class="pmeta">' + esc(planLabel(plan)) + ' · ' + n + '/' + shown.rows.length + ' done</div></div>' +
+    '<div class="pmeta">' + esc(planLabel(plan)) + ' · ' + n + '/' + shown.rows.length + ' done' +
+      (plan && !C.planActiveOn(plan, day) ? '<span class="poffnote"> · next run ' + WDS[C.weekday(C.nextActiveDay(plan, day))] + ', nothing ticked yet</span>' : '') + '</div></div>' + // MR-47
     '<div class="pbar big' + (shown.rows.length && n === shown.rows.length ? ' met' : '') + '"><i style="width:' + pct + '%"></i></div>' +
     (shown.rows.length ? shown.rows.map(r => planRowHtml(r, S.ptab)).join('') : '<div class="empty">Nothing here. Drag a task in.</div>') +
     '<button class="add padd" data-padd>+ Add tasks</button>';
@@ -258,11 +269,14 @@ function renderPlan() {
   const oldRow = p.querySelector('.ptabs'), keep = oldRow ? oldRow.scrollLeft : 0; // the tab row stays where she scrolled it
   p.innerHTML = h + '</section>';
   const newRow = p.querySelector('.ptabs'); if (newRow) newRow.scrollLeft = keep;
-  showPlanTab(); // moves it only as far as needed when the selected tab would be cut off
+  // MR-49: the row only moves when a different tab gets selected (as far as needed to show it), or to bring the first
+  // tucked plan into view right after "💤 N more"; any other redraw leaves it exactly where she scrolled it
+  if (S.ptabShown !== S.ptab && newRow && newRow.clientWidth > 0) { S.ptabShown = S.ptab; showPlanTab(); } // a hidden pane has no layout yet: try again when it shows
+  if (S.revealOff) { S.revealOff = false; showPlanTab(newRow && newRow.querySelector('.ptab.off')); }
 }
-function showPlanTab() { // the selected tab is always fully in view in the sideways tab row (only the row scrolls, never the page)
-  const row = document.querySelector('#pane-plan .ptabs'), on = row && row.querySelector('.ptab.on');
-  if (!on) return;
+function showPlanTab(el) { // a tab (the selected one by default) is brought fully into view in the sideways tab row (only the row scrolls, never the page)
+  const row = document.querySelector('#pane-plan .ptabs'), on = el || (row && row.querySelector('.ptab.on'));
+  if (!row || !on) return;
   const r = row.getBoundingClientRect(), t = on.getBoundingClientRect();
   if (t.right > r.right) row.scrollLeft += t.right - r.right + 8;
   else if (t.left < r.left) row.scrollLeft -= r.left - t.left + 8;
@@ -349,9 +363,40 @@ function openPlanForm(planId) { // "+" tab (new) or ⋯ → Rename / Repeat days
     else { const out = act('plan-add', () => C.addPlan(S.db, { name, kind, days }, S.viewDay, new Date()), 'Created "' + name + '"'); if (out && out.result) { S.ptab = out.result.id; renderPlan(); } }
   };
 }
+// MR-52 "Share plan with AI": one-way, no connection. The plan on screen as plain text with a short starter prompt; the
+// phone's share sheet (navigator.share) on a touch screen, else copied to the clipboard, else shown in a box to copy by hand.
+function planShareText(pid) {
+  const day = S.viewDay, now = new Date(), p = pid === 'today' ? null : S.db.plans[pid];
+  const v = pid === 'today' ? C.todayView(S.db, day) : C.planView(S.db, pid, day); if (!v) return '';
+  const tag = s => String(s).replace(/<[^>]*>/g, '');
+  const lines = v.rows.map((r, i) => {
+    const t = S.db.tasks[r.taskId], unit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times', bits = [];
+    const g = r.goal ? null : C.goalProgress(S.db, t, day, now, day);
+    if (r.goal) bits.push('goal ' + (r.current || 0) + '/' + r.goal.target + ' ' + unit + (p ? ' in this plan' : ' today'));
+    else if (g) bits.push('goal ' + g.current + '/' + g.target + ' ' + unit + ' ' + PERIOD_WORDS[g.period]);
+    const mins = C.contributions(S.db, t.id, day, day).reduce((s, c) => s + (c.minutes || 0), 0);
+    if (mins) bits.push(C.fmtMinutes(mins) + ' spent today');
+    if (t.type === 'recurring') { const rs = tag(recurringStatus(t, C.taskState(S.db, t, day))); if (rs) bits.push(rs.toLowerCase()); }
+    if (t.type === 'one-time' && t.dueDate) { const n = C.daysBetween(day, t.dueDate); bits.push(n < 0 ? -n + 'd overdue' : n === 0 ? 'due today' : 'due ' + C.fmtDay(t.dueDate, day)); }
+    const ss = C.stepsState(S.db, t, day); if (ss.length) bits.push(ss.filter(x => x.done).length + '/' + ss.length + ' steps');
+    return (i + 1) + '. ' + (r.done ? '[done] ' : '[ ] ') + t.name + (bits.length ? ' (' + bits.join('; ') + ')' : '');
+  });
+  const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return 'Please help me with my plan: suggest a good order for these tasks, make a time-block schedule starting from now, and encourage me as I work through each one.\n\n' +
+    (p ? 'Plan: ' + p.name : "Plan: What's on today") + ' · ' + C.fmtDay(day, today()) + (day === today() ? ', it is now ' + time : ' (a past day; it is now ' + time + ' today)') + '\n' +
+    v.done + ' of ' + v.total + ' done.\n\n' + (lines.length ? lines.join('\n') : '(no tasks in this plan)');
+}
+function sharePlan(pid) {
+  const text = planShareText(pid), title = 'My plan';
+  const box = () => { openSheet('<h3>Share plan with AI</h3><div class="hint">Copy this and paste it into your AI chat.</div><textarea id="sh_txt" rows="10" readonly>' + esc(text) + '</textarea><div class="btns"><button class="pri" data-sh="ok">Done</button></div>'); $('sh_txt').select(); $('sheet').onclick = e => { if (e.target.closest('[data-sh]')) closeSheet(); }; };
+  const copy = () => navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).then(() => toast('📋 Plan copied: paste it into your AI chat'), box) : box();
+  if (navigator.share && matchMedia('(hover: none)').matches) navigator.share({ title, text }).catch(e => { if (!e || e.name !== 'AbortError') copy(); }); // closing the share sheet isn't an error
+  else copy();
+}
 function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (every list)
   const p = planId === 'today' ? null : S.db.plans[planId]; if (planId !== 'today' && !p) return;
   openSheet('<h3>' + esc(p ? p.name : "What's on today") + '</h3>' +
+    '<button class="sec wide" data-pm="share">🤖 Share plan with AI</button>' + // MR-52
     '<button class="sec wide" data-pm="clear-done">✔️ Clear done</button><button class="sec wide" data-pm="clear-all">🧹 Clear all</button>' +
     '<button class="sec wide" data-pm="cleared">🕘 Recently cleared</button>' +
     (p ? '<button class="sec wide" data-pm="edit">✏️ Rename or change repeat</button><button class="sec wide" data-pm="add">➕ Add tasks</button>' +
@@ -360,6 +405,7 @@ function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (ev
   $('sheet').onclick = e => {
     const b = e.target.closest('[data-pm]'); if (!b) return;
     const k = b.dataset.pm; closeSheet();
+    if (k === 'share') sharePlan(planId);
     if (k === 'clear-done') clearList(planId, 'done');
     if (k === 'clear-all') clearList(planId, 'all');
     if (k === 'cleared') openCleared(planId);
@@ -513,6 +559,61 @@ function planDrop(cur, d) {
   if (want.join() === was.join()) return; // put back where it was
   if (d.list === 'today') act('today-move', () => C.todayMove(S.db, day, t.id, d.before, now)); // PLAN-26
   else act('plan-move', () => C.movePlanRow(S.db, d.list, t.id, d.before, now));
+}
+// MR-46: drag a plan's tab sideways to reorder the plans. Same feel as rows: the mouse drags once it moves a few pixels,
+// a finger after the ~0.4 s hold (moving the finger earlier just scrolls the tab row). "What's on today" stays first.
+let TG = null;
+const TAB_MOVE_PX = 6;
+function tabDown(e, tab) {
+  const mouse = lastPointerType === 'mouse';
+  TG = { tab, id: tab.dataset.ptab, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, pid: e.pointerId, mouse, drag: false };
+  if (mouse) { e.preventDefault(); return; }
+  const mine = TG;
+  TG.timer = setTimeout(() => { if (TG === mine) { tabDragStart(); tabDragMove(TG.x); } }, C.HOLD_MS);
+}
+function tabDragStart() {
+  clearSelection();
+  const r = TG.tab.getBoundingClientRect(), cl = TG.tab.cloneNode(true);
+  cl.removeAttribute('data-ptab'); cl.classList.add('drag-clone', 'tclone');
+  Object.assign(cl.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+  document.body.appendChild(cl); TG.tab.classList.add('lifted');
+  Object.assign(TG, { drag: true, clone: cl, offX: TG.x0 - r.left, before: undefined });
+  buzz();
+  try { TG.tab.setPointerCapture(TG.pid); } catch (err) { /* ignore */ }
+}
+function tabDragMove(x) {
+  TG.clone.style.left = (x - TG.offX) + 'px';
+  const tabs = [...document.querySelectorAll('#pane-plan .ptabs .ptab[data-ptab]')].filter(b => b.dataset.ptab !== 'today' && b !== TG.tab);
+  tabs.forEach(b => b.classList.remove('drop-before', 'drop-after'));
+  const next = tabs.find(b => { const r = b.getBoundingClientRect(); return x < r.left + r.width / 2; });
+  if (next) { next.classList.add('drop-before'); TG.before = next.dataset.ptab; }
+  else { if (tabs.length) tabs[tabs.length - 1].classList.add('drop-after'); TG.before = ''; }
+  const row = document.querySelector('#pane-plan .ptabs'), rr = row.getBoundingClientRect(); // near an edge, the row scrolls along
+  if (x > rr.right - 24) row.scrollLeft += 12; else if (x < rr.left + 24) row.scrollLeft -= 12;
+}
+function tabPointerMove(e) {
+  TG.x = e.clientX; TG.y = e.clientY;
+  if (TG.drag) { e.preventDefault(); return tabDragMove(e.clientX); }
+  const moved = Math.hypot(e.clientX - TG.x0, e.clientY - TG.y0) > TAB_MOVE_PX;
+  if (!moved) return;
+  if (TG.mouse) { tabDragStart(); tabDragMove(e.clientX); } else { clearTimeout(TG.timer); TG = null; } // a finger moving before the hold scrolls the row
+}
+function tabGestureEnd() {
+  const cur = TG; TG = null; clearTimeout(cur.timer);
+  if (cur.clone) cur.clone.remove();
+  cur.tab.classList.remove('lifted');
+  document.querySelectorAll('#pane-plan .ptab.drop-before, #pane-plan .ptab.drop-after').forEach(b => b.classList.remove('drop-before', 'drop-after'));
+  return cur;
+}
+function tabPointerUp() {
+  const cur = tabGestureEnd();
+  if (!cur.drag) return; // a tap: the click that follows opens the tab
+  dragJustEnded = Date.now();
+  if (cur.before === undefined) return;
+  const ids = C.plansList(S.db).map(p => p.id), want = ids.filter(id => id !== cur.id);
+  want.splice(cur.before ? want.indexOf(cur.before) : want.length, 0, cur.id);
+  if (want.join() === ids.join()) return; // dropped where it was
+  act('plan-order', () => C.movePlan(S.db, cur.id, cur.before, new Date()), '↔️ Moved "' + S.db.plans[cur.id].name + '"');
 }
 function openMoveTo(taskId, from) { // PLAN-27 "Move to…", the way without dragging
   const t = S.db.tasks[taskId]; if (!t) return;
@@ -721,7 +822,7 @@ function finishTimer(o) { // TMR-10, TMR-17, TMR-19: save first, then clear the 
     openSheet('<h3>🎉 Great work!</h3><p class="tsum">You worked on ' + esc(name) + ' for ' + C.fmtLong(r.workSec) + (r.points ? ', earning ' + plural(r.points, 'point') : '') + '.</p>' +
       (st.pomo ? '<p class="tsum">🍅 ' + Math.floor(r.workSec / 60) + 'm working · ☕ ' + Math.floor(r.breakSec / 60) + 'm resting</p>' : '') +
       '<div class="btns"><button class="pri" data-ts="ok">Done</button></div>');
-  } else { toast('Not saved: under a minute'); openSheet('<h3>Too short to save</h3><p class="tsum">Sessions under 1 minute aren\'t saved.</p><div class="btns"><button class="pri" data-ts="ok">OK</button></div>'); } // review SF3: nothing was saved, so there is nothing to undo
+  } else { /* MR-48 */ toast('Not saved: no time on the clock'); openSheet('<h3>Nothing to save</h3><p class="tsum">The timer stopped before a second had passed.</p><div class="btns"><button class="pri" data-ts="ok">OK</button></div>'); } // review SF3: nothing was saved, so there is nothing to undo
   $('sheet').onclick = e => { if (e.target.closest('[data-ts]')) closeSheet(); };
 }
 function renderTimerBar() { // TBAR-1..3: on every screen while a timer runs
@@ -809,7 +910,7 @@ function planCurMeta(st, now) { // PTMR-3: points so far and the goal, e.g. "�
   if (pr) parts.push('🎯 ' + pr.current + '/' + pr.goal.target + ' ' + unit + ' in this plan' + (pr.current >= pr.goal.target ? ' ✓' : '')); // MR-20: the plan goal wins
   else {
     const g = C.goalProgress(S.db, t, today(), new Date(), today());
-    if (g) parts.push('🎯 ' + g.current + '/' + g.target + ' ' + unit + ' ' + g.label.toLowerCase() + (g.current >= g.target ? ' ✓' : ''));
+    if (g) parts.push('🎯 ' + g.current + '/' + g.target + ' ' + unit + ' ' + PERIOD_WORDS[g.period] + (g.current >= g.target ? ' ✓' : ''));
   }
   return parts.join(' · ');
 }
@@ -896,7 +997,7 @@ function finishPlanTimer(st) { // PTMR-9, PTMR-10: one History entry with the ta
   if (!out) return; // review SF2: the save failed, so the timer is kept
   const r = out.result;
   timerSave(null); S.phaseAsked = null; backToPlan(st);
-  if (!r.ok) { toast('Not saved: under a minute'); openSheet('<h3>Too short to save</h3><p class="tsum">Sessions under 1 minute aren\'t saved.</p><div class="btns"><button class="pri" data-ts="ok">OK</button></div>'); }
+  if (!r.ok) { /* MR-48 */ toast('Not saved: no time on the clock'); openSheet('<h3>Nothing to save</h3><p class="tsum">The timer stopped before a second had passed.</p><div class="btns"><button class="pri" data-ts="ok">OK</button></div>'); }
   else {
     toast('📋 Session saved', { undo: () => doUndo(out.tx) });
     celebrate();
@@ -971,6 +1072,8 @@ function restWhy(t, s) {
 function restBack(t, s) { // MR-32: the old app's right-hand marker: "⏭️ skipped", "🚫 not today", else "↻ 3d" ("↻ 1d" for tomorrow)
   if (s.skipped) return '⏭️ skipped';
   if (s.hidden) return '🚫 not today';
+  const hg = C.currentGoal(t);
+  if (t.type === 'daily' && hg && hg.period === 'hour' && S.viewDay === today()) { const n = new Date(); n.setHours(n.getHours() + 1, 0, 0, 0); return '↻ ' + n.toLocaleTimeString([], { hour: 'numeric' }); } // MR-44: back at the next hour, e.g. "↻ 3 PM"
   const dayN = d => Math.round((new Date(d + 'T12:00') - new Date(S.viewDay + 'T12:00')) / 864e5);
   const n = s.sleeping ? dayN(t.sleepUntil) : t.type === 'daily' ? 1 : t.type === 'recurring' ? s.dueIn : null;
   return n == null || !(n > 0) ? restWhy(t, s) : '↻ ' + n + 'd';
@@ -1022,7 +1125,7 @@ function card(t, s, o) {
   const gp = C.goalProgress(S.db, t, S.viewDay, new Date(), today());
   const stk = gp ? C.streak(S.db, t, S.viewDay) : 0;
   const gunit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times';
-  const bar = gp ? '<div class="gbar"><div class="glbl"><span>' + gp.current + '/' + gp.target + ' ' + esc(gunit) + ' ' + ({ hour: 'this hour', day: 'today', week: 'this week', month: 'this month', year: 'this year', total: 'total' }[gp.period]) + (stk ? ' · 🔥' + stk : '') + '</span><span>' + gp.pct + '%</span></div>' +
+  const bar = gp ? '<div class="gbar"><div class="glbl"><span>' + gp.current + '/' + gp.target + ' ' + esc(gunit) + ' ' + PERIOD_WORDS[gp.period] + (stk ? ' · 🔥' + stk : '') + '</span><span>' + gp.pct + '%</span></div>' +
     '<div class="pbar' + (gp.met ? ' met' : '') + '"><i style="width:' + gp.pct + '%"></i></div></div>' : '';
   const resting = !s.active && !t.archived;
   let steps = '';
@@ -1056,10 +1159,11 @@ function stepRow(t, x) {
 }
 function rerenderSteps() {
   if (S.tab === 'tasks') renderTasksBody();
+  if (S.tab === 'plan') renderPlan(); // MR-38
   refreshDetail();
   if (S.focusAdd) { // keep typing: focus the same "+ Add step" box again
     const f = S.focusAdd; S.focusAdd = null;
-    const el = document.querySelector((f.where === 'detail' ? '#sheet' : '#tasklist') + ' [data-addstep="' + CSS.escape(f.tid) + '"]');
+    const el = document.querySelector((f.where === 'detail' ? '#sheet' : f.where === 'plan' ? '#planlist' : '#tasklist') + ' [data-addstep="' + CSS.escape(f.tid) + '"]');
     if (el) el.focus();
   }
   const r = document.querySelector('[data-srenamein]'); if (r && document.activeElement !== r) { r.focus(); r.select(); }
@@ -1161,6 +1265,37 @@ function openNoteSheet(entryId, after) { // NOTE-2: add or edit the note on an e
     const txt = $('n_txt').value; closeSheet();
     if (b.dataset.n === 'save') act('note', () => C.setEntryNote(S.db, entryId, txt, new Date()), C.cleanNote(txt) ? '📝 Note saved' : 'Note removed');
     if (after) after();
+  };
+}
+// MR-43 / HIST-19: the shared entry-edit popup (task detail's Recent lines now, History lines later). Time or amount, date and
+// time, note; Save, Delete (at once, with Undo, no confirm) or Cancel. `after` runs when it closes, however it closes.
+function openEntryEdit(entryId, after) {
+  const e = S.db.entries[entryId]; if (!e || !C.live(e)) return;
+  const t = e.taskId ? S.db.tasks[e.taskId] : null, td = today(), at = new Date(e.at), p2 = n => String(n).padStart(2, '0');
+  const isTime = e.minutes > 0 || e.kind === 'timer' || (t && t.log === 'time'), isCount = e.count != null || (t && t.log === 'count');
+  let h = '<h3>Edit entry</h3><div class="hint">' + esc(e.name || (t && t.name) || '') + ' · ' + esc(C.fmtDay(e.day, td)) + ' at ' + esc(at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</div>';
+  if (isTime) h += '<label>Time</label><div class="inl"><input id="ee_min" type="number" min="0" inputmode="numeric" value="' + (e.minutes || 0) + '"> min' + (e.seconds ? ' <span class="hint">(+' + e.seconds + ' s)</span>' : '') + '</div>';
+  if (isCount) h += '<label>Amount</label><div class="inl"><input id="ee_cnt" type="number" min="0" inputmode="numeric" value="' + (e.count || 0) + '"> ' + esc(e.unit || (t && t.unit) || '') + '</div>';
+  if (e.sessionId) h += '<div class="hint">Part of a plan session: its date and time stay with the session.</div>';
+  else h += '<label>Date and time</label><div class="inl"><input id="ee_day" type="date" max="' + td + '" value="' + esc(e.day) + '"><input id="ee_time" type="time" value="' + p2(at.getHours()) + ':' + p2(at.getMinutes()) + '"></div>';
+  h += '<label>Note</label><input id="ee_note" maxlength="200" placeholder="e.g. finished chapter 3" value="' + esc(e.note || '') + '">';
+  h += '<div class="problems" id="ee_err"></div><div class="btns"><button class="sec danger" data-ee="del">🗑 Delete</button><button class="sec" data-ee="cancel">Cancel</button><button class="pri" data-ee="save">Save</button></div>';
+  openSheet(h, after || null); S.detail = null; // nothing redraws task detail over the popup; `after` brings it back
+  const val = id => { const el = $(id); return el ? el.value : undefined; };
+  $('sheet').onclick = ev => {
+    const b = ev.target.closest('[data-ee]'); if (!b) return;
+    const k = b.dataset.ee, now = new Date();
+    if (k === 'cancel') return closeSheet();
+    if (k === 'del') { // HIST-15: at once, Undo on the toast; totals, goals and plan rows are worked out from the entries
+      act('entry-delete', () => C.softDelete(S.db, 'entries', entryId, now), '🗑 Entry deleted');
+      return closeSheet();
+    }
+    let out;
+    try { out = C.transact(S.db, 'entry-edit', () => C.editEntry(S.db, entryId, { minutes: val('ee_min'), count: val('ee_cnt'), day: val('ee_day'), time: val('ee_time'), note: val('ee_note') }, now)); }
+    catch (err) { console.error(err); toast('Something went wrong, nothing was changed'); return; }
+    if (!out.result.ok) { $('ee_err').textContent = out.result.reason === 'gone' ? 'This entry was already deleted' : out.result.reason; return; }
+    save(); render(); closeSheet();
+    toast('✏️ Entry saved', { undo: () => doUndo(out.tx) });
   };
 }
 function singleAction(t) { const g = C.currentGoal(t); return t.type === 'evergreen' || (t.type === 'one-time' && g && g.period === 'total'); }
@@ -1328,7 +1463,9 @@ function formHtml(st, mode) {
   if (st.type === 'one-time') a += '<label>Sleep until (optional)</label><input name="sleep" type="date" value="' + esc(st.sleep) + '">';
   if (st.type === 'recurring') a += '<label>While I\'m away</label><select name="away"><option value="keep"' + (st.away !== 'pause' ? ' selected' : '') + '>Keeps its schedule</option><option value="pause"' + (st.away === 'pause' ? ' selected' : '') + '>Pauses while I\'m away</option></select>'; // AWAY-3
   a += reminderHtml(st);
-  // CHK-6: in task detail the checklist at the top is the only one, so the edit form has none
+  // MR-43: in task detail the live checklist (tick, rename, ✕, ⋮⋮, + Add step) sits in Advanced; it is the detail's only checklist
+  const dt = mode === 'edit' && st.taskId ? S.db.tasks[st.taskId] : null;
+  if (dt) { const ss = C.stepsState(S.db, dt, S.viewDay); a += '<h4>Steps' + (ss.length ? ' · ' + ss.filter(x => x.done).length + '/' + ss.length : '') + '</h4>' + checklistHtml(dt, 'detail'); }
   if (mode !== 'edit') a += '<label>Checklist (optional)</label><div class="steps-ed">' + st.steps.map((s, i) => '<div class="steprow" data-si="' + i + '"><span class="shandle" aria-label="Drag to reorder">⋮⋮</span><input name="step_' + i + '" value="' + esc(s.text) + '" placeholder="Step"><button type="button" class="opt" data-sdel="' + i + '" aria-label="Remove step">✕</button></div>').join('') +
     '</div><button type="button" class="link" data-f="addstep">+ Add step</button>'; // CHK-1
   h += '<label>What do you log?</label>' + opts('log', [['done', 'Just done'], ['time', 'Time'], ['count', 'Count']], st.log);
@@ -1346,17 +1483,26 @@ function formHtml(st, mode) {
       '<label>Importance</label><select name="c_imp">' + ['Nice-to-have', 'Helpful', 'Important', 'Urgent', 'Critical'].map((l, i) => '<option value="' + (i + 1) + '"' + (i === 2 ? ' selected' : '') + '>' + (i + 1) + ' – ' + l + '</option>').join('') + '</select>' +
       '<div class="inl"><span class="hint" data-sugg="1"></span><button type="button" class="opt" data-f="usecalc">Use it</button></div></div>';
   }
-  // ADV-1: both panes are always in the page and a tab switch only shows/hides them, so nothing typed is lost
-  const tab = st.tab === 'adv' ? 'adv' : 'basics';
+  // ADV-1: every pane is always in the page and a tab switch only shows/hides them, so nothing typed is lost.
+  // MR-43: task detail adds a third tab, Recent, with the latest entries (tap one to edit or delete it).
+  const tab = st.tab === 'adv' || (st.tab === 'recent' && dt) ? st.tab : 'basics';
   const probs = formProblems(st);
   return '<div class="ftabs" role="tablist"><button type="button" role="tab" data-ftab="basics" class="' + (tab === 'basics' ? 'on' : '') + '">Basics</button>' +
-    '<button type="button" role="tab" data-ftab="adv" class="' + (tab === 'adv' ? 'on' : '') + '">Advanced<span class="advdot"' + (advancedSet(st) ? '' : ' hidden') + ' aria-label="something is set here"></span></button></div>' +
+    '<button type="button" role="tab" data-ftab="adv" class="' + (tab === 'adv' ? 'on' : '') + '">Advanced</button>' /* MR-50: no dot on Advanced (ADV-4 removed, Isabella) */ +
+    (dt ? '<button type="button" role="tab" data-ftab="recent" class="' + (tab === 'recent' ? 'on' : '') + '">Recent</button>' : '') + '</div>' +
     '<div data-pane="basics"' + (tab === 'basics' ? '' : ' hidden') + '>' + h + '</div><div data-pane="adv"' + (tab === 'adv' ? '' : ' hidden') + '>' + a + '</div>' +
+    (dt ? '<div data-pane="recent"' + (tab === 'recent' ? '' : ' hidden') + '>' + recentHtml(dt) + '</div>' : '') +
     '<div class="problems">' + (probs.length ? esc(probs[0]) : '') + '</div>';
 }
-function advancedSet(st) { // ADV-4: the Advanced tab shows a dot when anything in it is set
-  return !!((st.group && (st.group !== '__new' || String(st.newGroup || '').trim())) || (st.type === 'one-time' && st.dueDate) || +st.goalT > 0 ||
-    (st.type === 'one-time' && st.sleep) || (st.rem && st.rem.on) || (st.type === 'recurring' && st.away === 'pause') || st.steps.some(s => String(s.text).trim()));
+function recentHtml(t) { // MR-43: each line is a button that opens the shared entry-edit popup (HIST-19)
+  const td = today(), recent = C.recentEntries(S.db, t.id, S.viewDay, 5);
+  if (!recent.length) return '<div class="empty small">No entries yet.</div>';
+  return recent.map(e => {
+    const what = [e.minutes ? C.fmtMinutes(e.minutes) : '', e.count ? e.count + ' ' + (e.unit || '') : '', e.done ? '✓ done' : 'worked on it', e.points ? '+' + e.points + ' pts' : ''].filter(Boolean).join(' · ');
+    const at = new Date(e.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return '<button type="button" class="rrow" data-entry="' + esc(e.id) + '"><div><b>' + esc(C.fmtDay(e.day, td)) + ' · ' + esc(at) + '</b><span>' + esc(what) + '</span>' +
+      (e.note ? '<span class="note">📝 ' + esc(e.note) + '</span>' : '') + '</div><span class="rgo" aria-hidden="true">✏️</span></button>';
+  }).join('');
 }
 // PTF-1: "Just done" tasks only have Fixed; time and count tasks default to Per time / Per count
 function ptsModeFor(log, mode) { return log === 'done' ? 'fixed' : mode === 'fixed' ? 'fixed' : 'rate'; }
@@ -1388,7 +1534,6 @@ function bindForm(box, st, mode, onChange) {
   // redraw(false) after a handler has just changed st itself: re-reading the old inputs first would overwrite that change
   const redraw = read => { if (read !== false) readForm(st, box); box.innerHTML = formHtml(st, mode); after(); };
   const after = () => {
-    const dot = box.querySelector('.advdot'); if (dot) dot.hidden = !advancedSet(st);
     const probs = formProblems(st);
     if (onChange) onChange(probs);
     const sugg = box.querySelector('[data-sugg]');
@@ -1407,7 +1552,7 @@ function bindForm(box, st, mode, onChange) {
     if (ft) {
       readForm(st, box); st.tab = ft.dataset.ftab;
       box.querySelectorAll('[data-ftab]').forEach(b => b.classList.toggle('on', b.dataset.ftab === st.tab));
-      box.querySelectorAll('[data-pane]').forEach(pn => { pn.hidden = (pn.dataset.pane === 'adv') !== (st.tab === 'adv'); });
+      box.querySelectorAll('[data-pane]').forEach(pn => { pn.hidden = pn.dataset.pane !== st.tab; });
       return;
     }
     const o = e.target.closest('.opts[data-key] .opt');
@@ -1431,7 +1576,7 @@ function bindForm(box, st, mode, onChange) {
   };
   // drag a step by ⋮⋮ to reorder it (CHK-1)
   box.onpointerdown = e => {
-    const hnd = e.target.closest('.shandle'); if (!hnd) return;
+    const hnd = e.target.closest('.steprow .shandle'); if (!hnd) return; // the Add form's step editor; task detail's live checklist has its own ⋮⋮ drag
     e.preventDefault(); e.stopPropagation();
     readForm(st, box);
     const from = +hnd.closest('.steprow').dataset.si;
@@ -1504,38 +1649,28 @@ function drawDetail() {
     else if (t.type === 'daily') h += '<div class="kv">🔥 ' + sk + ' day streak</div>';
     const gp = C.goalProgress(S.db, t, vd, new Date(), td);
     if (gp) h += '<div class="pbar big' + (gp.met ? ' met' : '') + '"><i style="width:' + gp.pct + '%"></i></div><div class="hint">' + esc(gp.label) + ': ' + esc(t.log === 'time' ? C.fmtMinutes(gp.current) + ' of ' + C.fmtMinutes(gp.target) : t.log === 'count' ? gp.current + ' of ' + gp.target + ' ' + t.unit : gp.current + ' of ' + gp.target + ' times') + ' (' + gp.pct + '%)' + (gp.met ? ' ✓' : '') + '</div>';
-      h += '<div class="kv">Last: ' + esc(C.lastLabel(C.lastInfo(S.db, t, vd), td)) + '</div>';
+    h += '<div class="kv">Last: ' + esc(C.lastLabel(C.lastInfo(S.db, t, vd), td)) + '</div>';
   }
-  { // CHK-5: the checklist sits near the top, under the stats
-    const ss = C.stepsState(S.db, t, vd);
-    h += '<h4>Steps' + (ss.length ? ' · ' + ss.filter(x => x.done).length + '/' + ss.length : '') + '</h4>' + checklistHtml(t, 'detail');
-  }
+  // MR-43 order: stat boxes → goal and Last → Skip / Not today → graph or calendar → Edit (Basics / Advanced with Steps / Recent) → action row
   if (t.type === 'daily' || g) h += '<button class="sec wide" data-d="skip">' + (s.skipped ? '⏭️ Skipped today (tap to undo)' : '⏭️ Skip today (keeps streak)') + '</button>'; // DET-10
   if (!(t.type === 'recurring' && s.resting && !s.hidden)) h += '<button class="sec wide" data-d="hide">' + (s.hidden ? '🚫 Hidden today (tap to undo)' : '🚫 Not today') + '</button>'; // DET-11
   if (!simple) h += graphHtml(t, D.month, vd, td, cs);
-  const recent = C.recentEntries(S.db, t.id, vd, 5);
-  if (recent.length) { // NOTE-2: notes show under recent entries and can be edited there
-    h += '<h4>Recent</h4>' + recent.map(e => {
-      const what = [e.minutes ? C.fmtMinutes(e.minutes) : '', e.count ? e.count + ' ' + (e.unit || '') : '', e.done ? '✓ done' : 'worked on it', e.points ? '+' + e.points + ' pts' : ''].filter(Boolean).join(' · ');
-      return '<div class="rrow"><div><b>' + esc(C.fmtDay(e.day, td)) + '</b><span>' + esc(what) + '</span>' + (e.note ? '<span class="note">📝 ' + esc(e.note) + '</span>' : '') + '</div><button class="opt" data-note="' + esc(e.id) + '">' + (e.note ? '✏️' : '+ note') + '</button></div>';
-    }).join('');
-  }
-  h += '<div class="iconrow"><button class="pri" data-d="save">Save</button>' +
-    ib('rem', '🔔', !!(t.reminder && t.reminder.on), 'Reminder') + ib('pin', '📌', t.pinned, t.pinned ? 'Unpin' : 'Pin') +
-    ib('arch', t.archived ? '📤' : '🗄', false, t.archived ? 'Unarchive' : 'Archive') + ib('del', '🗑', false, 'Delete', true) + '</div>';
-  h += '<h4>Edit</h4><div id="f_box"></div>'; // ADV-4: the icon row stays above the Basics / Advanced tabs
-  h += '<div class="btns"><button class="pri" data-d="save">Save</button><button class="sec" data-d="close">Close</button></div>';
+  h += '<h4>Edit</h4><div id="f_box"></div>';
+  // MR-43: one action row at the very bottom; the separate 🔔 button is gone (the reminder is set under Advanced)
+  h += '<div class="iconrow drow"><button class="pri" data-d="save">Save</button>' + ib('pin', '📌', t.pinned, t.pinned ? 'Unpin' : 'Pin') +
+    ib('arch', t.archived ? '📤' : '🗄', false, t.archived ? 'Unarchive' : 'Archive') + ib('del', '🗑', false, 'Delete', true) +
+    '<button class="sec" data-d="close">Close</button></div>';
   const keepScroll = $('sheet').style.display === 'block' ? $('sheet').scrollTop : 0;
   openSheet(h); $('sheet').scrollTop = keepScroll;
   S.detail = D;
-  const st = D.form || formState(t); st.hadRem = !!t.reminder; D.form = st;
-  st.steps = []; // the Advanced dot in detail doesn't count steps: they are edited at the top, not in this form
+  const st = D.form || formState(t); st.hadRem = !!t.reminder; st.taskId = t.id; D.form = st;
+  st.steps = []; // the edit form has no step editor: the live checklist under Advanced changes steps directly (CHK-6)
   const ctl = bindForm($('f_box'), st, 'edit', probs => { $('sheet').querySelectorAll('[data-d="save"]').forEach(b => { b.disabled = probs.length > 0; }); });
   $('sheet').onclick = e => {
     const m = e.target.closest('[data-month]');
     if (m) { D.month = m.dataset.month; ctl.read(); drawDetail(); return; }
-    const nb = e.target.closest('[data-note]');
-    if (nb) { ctl.read(); const id = D.id; openNoteSheet(nb.dataset.note, () => { S.detail = D; if (S.db.tasks[id]) drawDetail(); }); return; }
+    const en = e.target.closest('[data-entry]');
+    if (en) { ctl.read(); const id = D.id; openEntryEdit(en.dataset.entry, () => { S.detail = D; if (S.db.tasks[id] && C.live(S.db.tasks[id])) drawDetail(); }); return; }
     const b = e.target.closest('[data-d]'); if (!b || b.disabled) return;
     const k = b.dataset.d, now = new Date();
     if (k === 'close') return closeSheet();
@@ -1548,7 +1683,6 @@ function drawDetail() {
     if (k === 'skip') { act('skip', () => C.setMark(S.db, t.id, vd, 'skip', !s.skipped, now), s.skipped ? '↩️ Skip removed' : '⏭️ Skipped, streak kept'); ctl.read(); return drawDetail(); }
     if (k === 'hide') { act('hide', () => C.setMark(S.db, t.id, vd, 'hide', !s.hidden, now), s.hidden ? '↩️ Unhidden' : '🚫 Hidden for today'); ctl.read(); return drawDetail(); }
     if (k === 'pin') { ctl.read(); act('pin', () => C.update(S.db, 'tasks', t.id, { pinned: !t.pinned }, now), !t.pinned ? '📌 Pinned' : 'Unpinned'); return drawDetail(); }
-    if (k === 'rem') { ctl.read(); st.tab = 'adv'; st.rem.on = !st.rem.on; ctl.redraw(false); toast(st.rem.on ? '🔔 Reminder on' : '🔕 Reminder off'); return; }
     if (k === 'arch') { act('archive', () => C.update(S.db, 'tasks', t.id, { archived: !t.archived }, now), (t.archived ? 'Unarchived "' : 'Archived "') + t.name + '"'); return closeSheet(); }
     if (k === 'del') { closeSheet(); act('delete', () => C.softDelete(S.db, 'tasks', t.id, now), 'Deleted "' + t.name + '"'); return; } // DET-21, UNDO-1
     if (k === 'save') {
@@ -1762,8 +1896,10 @@ function onPointerDown(e) {
   const pd = e.target.closest('[data-pdrag]');
   if (pd) { stepDragStart(e, pd.dataset.pdrag, true); return; }
   if (e.target.closest('.steplist, .inlog')) return; // the checklist and the log form never start a card gesture
+  const ptabEl = e.target.closest('#pane-plan .ptab[data-ptab]');
+  if (ptabEl) { if (e.button === 0 && ptabEl.dataset.ptab !== 'today') tabDown(e, ptabEl); return; } // MR-46
   const prw0 = e.target.closest('#planlist .prow');
-  if (prw0) { if (e.button === 0 && !e.target.closest('button,input,select,a,label')) planDown(e, prw0); return; } // PLD-1
+  if (prw0) { if (e.button === 0 && !e.target.closest('button,input,select,a,label,.steplist')) planDown(e, prw0); return; } // PLD-1; MR-38: the row's checklist is not a row gesture
   const sw = e.target.closest('.sw[data-id]');
   if (!sw || e.target.closest('button,input,select,a,label')) return;
   if (e.button !== 0) return;
@@ -1810,6 +1946,7 @@ function moveDrag(x, y) {
 }
 function onPointerMove(e) {
   if (SD) return stepDragMove(e);
+  if (TG) return tabPointerMove(e);
   if (PG) return planPointerMove(e);
   if (!G) return;
   G.x = e.clientX; G.y = e.clientY;
@@ -1827,7 +1964,7 @@ function onPointerMove(e) {
   }
 }
 // While a card is lifted, stop the page from scrolling under the finger (the card allows vertical panning otherwise).
-function onTouchMove(e) { if ((G && G.g.mode === 'drag') || (PG && PG.g.mode === 'drag')) e.preventDefault(); }
+function onTouchMove(e) { if ((G && G.g.mode === 'drag') || (PG && PG.g.mode === 'drag') || (TG && TG.drag)) e.preventDefault(); }
 function endGesture() {
   const cur = G; G = null;
   clearTimeout(cur.timer);
@@ -1841,6 +1978,7 @@ function endGesture() {
 }
 function onPointerUp(e) {
   if (SD) return stepDragEnd(e);
+  if (TG) return tabPointerUp(e);
   if (PG) return planPointerUp(e);
   if (!G) return;
   const action = C.gestureEnd(G.g);
@@ -1895,7 +2033,13 @@ function onClick(e) {
   if (t.closest('[data-pnew]')) return openPlanForm(null); // PLAN-14
   if (t.closest('[data-pmenu]')) return openPlanMenu(S.ptab); // PLAN-18
   if (t.closest('[data-padd]')) return openPlanPicker(S.ptab);
-  const pt = t.closest('[data-ptab]'); if (pt) { S.ptab = pt.dataset.ptab; closeInlineLog(); return renderPlan(); } // PLAN-3
+  if (t.closest('[data-poff]')) { // MR-45: show or tuck away the plans that don't run today
+    const offSel = S.ptab !== 'today' && S.db.plans[S.ptab] && !C.planActiveOn(S.db.plans[S.ptab], S.viewDay);
+    const open = !!S.offPlans || offSel; S.offPlans = !open; S.revealOff = !open; if (open && offSel) S.ptab = 'today';
+    return renderPlan();
+  }
+  const pt = t.closest('[data-ptab]'); if (pt && Date.now() - dragJustEnded < AFTER_DROP_MS) return; // MR-46: the click after a tab drop
+  if (pt) { S.ptab = pt.dataset.ptab; closeInlineLog(); return renderPlan(); } // PLAN-3
   const chipEl = t.closest('.chip');
   if (chipEl) { clearTimeout(lp); if (lpFired) { lpFired = false; return; } chipAct(chipEl, e.ctrlKey || e.metaKey); return; }
   const nav = t.closest('#nav button');
@@ -1916,7 +2060,7 @@ function onClick(e) {
   const srm = t.closest('[data-sremove]');
   if (srm) { const [tid, sid] = srm.dataset.sremove.split('|'); stepAct('step-remove', () => C.removeStep(S.db, tid, sid, new Date()), 'Step removed'); return; }
   const sb = t.closest('[data-steps]');
-  if (sb) { S.openSteps[sb.dataset.steps] = !S.openSteps[sb.dataset.steps]; return renderTasksBody(); }
+  if (sb) { S.openSteps[sb.dataset.steps] = !S.openSteps[sb.dataset.steps]; return S.tab === 'plan' ? renderPlan() : renderTasksBody(); }
   if (t.closest('#sheet')) return; // sheets bind their own handlers
   const swb = t.closest('[data-sw]'); if (swb) return timerAction(swb.dataset.sw);
   const ptb = t.closest('[data-pt]'); if (ptb) return planTimerAction(ptb.dataset.pt, ptb.dataset.id);
@@ -1964,6 +2108,7 @@ function onChange(e) {
 }
 function clearSelection() { const s = window.getSelection && window.getSelection(); if (s && s.rangeCount && !(document.activeElement && document.activeElement.matches('input,textarea,[contenteditable]'))) s.removeAllRanges(); }
 function onContext(e) {
+  if (e.target.closest('#pane-plan .ptab') && lastPointerType !== 'mouse') { e.preventDefault(); return; } // MR-46: a long-press on a tab is a hold
   const prw = e.target.closest('#planlist .prow'); if (prw) { e.preventDefault(); if (lastPointerType !== 'mouse' || PG) return; return planRowTap(prw); } // laptop: right-click a plan row; MR-34: a touch long-press is a hold, never a menu
   const chipEl = e.target.closest('.chip'); if (chipEl) { e.preventDefault(); return; }
   const sw = e.target.closest('.sw[data-id]');
@@ -1976,8 +2121,13 @@ function onContext(e) {
 // ---------------------------------------------------------------- day reset and coming back (DAY-5, DAY-8, DAY-12)
 function checkDay() {
   if (!S.db) return;
-  const r = C.dayChange(S.db, new Date());
+  const now = new Date(), r = C.dayChange(S.db, now);
   if (r.ran) { save(); S.viewDay = today(); render(); maybeBackup(); }
+  // MR-44: hourly-goal tasks come back at the start of each hour, so the screen is redrawn when the hour turns,
+  // but never in the middle of a drag or an open log form
+  const hr = now.getHours();
+  if (S.lastHour !== undefined && S.lastHour !== hr && !r.ran && !G && !PG && !inlineLog && S.viewDay === today()) render();
+  if (!G && !PG && !inlineLog) S.lastHour = hr;
 }
 function onVisibility() {
   if (!S.db) return;
@@ -1991,7 +2141,7 @@ async function boot() {
   document.addEventListener('pointerdown', onPointerDown);
   document.addEventListener('pointermove', onPointerMove);
   document.addEventListener('pointerup', onPointerUp);
-  document.addEventListener('pointercancel', () => { if (PG) planGestureEnd(); if (G) { endGesture(); clearMarks(); } clearTimeout(lp); });
+  document.addEventListener('pointercancel', () => { if (TG) tabGestureEnd(); if (PG) planGestureEnd(); if (G) { endGesture(); clearMarks(); } clearTimeout(lp); });
   // MR-31 (Isabella: nothing ever zooms). iOS Safari can ignore user-scalable=no, so pinch gestures and two-finger moves
   // are cancelled here too. One-finger moves (scroll, swipe, drag) are left alone.
   ['gesturestart', 'gesturechange'].forEach(n => document.addEventListener(n, e => e.preventDefault(), { passive: false }));

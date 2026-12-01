@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.2'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
+const VERSION = '0.1.3'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
 const APP_NAME = 'Done! Beta';
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -455,7 +455,11 @@ function oneTimeFinished(task, cs) {
   if (g && g.period === 'total') return valueOf(task, cs) >= g.target || cs.some(c => c.fin);
   return completions(cs) >= 1;
 }
-function taskState(db, task, viewDay) {
+function hourMet(db, task, g, now) { // MR-44: this clock hour's goal for an hourly task
+  const h0 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours()).getTime();
+  return valueOf(task, contributions(db, task.id).filter(c => { const t = Date.parse(c.at); return t >= h0 && t < h0 + 3600000; })) >= g.target;
+}
+function taskState(db, task, viewDay, now) {
   const cs = contributions(db, task.id, viewDay);
   const s = { skipped: hasMark(db, task.id, viewDay, 'skip'), hidden: hasMark(db, task.id, viewDay, 'hide'), resting: false, finished: false, sleeping: false, dueIn: null, never: false, list: null };
   const early = task.dueEarlyDay === viewDay;
@@ -468,7 +472,11 @@ function taskState(db, task, viewDay) {
     s.never = r.never; s.dueIn = r.dueIn;
     s.resting = !r.due && !early;
   } else if (task.type === 'daily') {
-    s.resting = doneOnDay(task, cs.filter(c => c.day === viewDay)) && !early;
+    // MR-44: on today an hourly goal keeps the task on the list until this hour's goal is met; it comes back each new hour.
+    // Past days, streaks and complete days still use doneOnDay.
+    const g = currentGoal(task), d = now || new Date();
+    if (g && g.period === 'hour' && viewDay === dayFor(d, db.settings.resetHour)) s.resting = hourMet(db, task, g, d) && !early;
+    else s.resting = doneOnDay(task, cs.filter(c => c.day === viewDay)) && !early;
   }
   s.active = !task.archived && !s.finished && !s.sleeping && !s.resting && !s.skipped && !s.hidden;
   if (!task.archived && !s.finished && !s.active) s.list = task.type === 'recurring' ? 'recurring' : task.type === 'daily' ? 'daily' : 'nottoday';
@@ -704,6 +712,31 @@ function setEntryNote(db, entryId, note, now) { // NOTE-2: notes are edited with
   const next = clone(e); if (n) next.note = n; else delete next.note;
   return touch(db, 'entries', next, now);
 }
+// HIST-12/HIST-19, MR-43: the shared entry-edit popup. o = { minutes | count, day, time ('HH:MM' local), note }.
+// The entry counts on `day`; `at` gets that date and time. Points follow a new amount unless they had been set by hand.
+// A line inside a plan session keeps the session's date and time (the session is moved as a whole, HIST-11/16).
+function editEntry(db, entryId, o, now) {
+  const e = db.entries[entryId]; if (!e || !live(e)) return { ok: false, reason: 'gone' };
+  const task = e.taskId ? db.tasks[e.taskId] : null, next = clone(e), d = now || new Date();
+  const day = !e.sessionId && /^\d{4}-\d{2}-\d{2}$/.test(o.day || '') ? o.day : e.day;
+  const tm = e.sessionId ? null : /^(\d{1,2}):(\d{2})$/.exec(o.time || '');
+  const p = parseDay(day), old = new Date(e.at);
+  const at = tm ? new Date(p.y, p.m - 1, p.d, +tm[1], +tm[2]) : new Date(p.y, p.m - 1, p.d, old.getHours(), old.getMinutes(), old.getSeconds());
+  if (day > dayFor(d, db.settings.resetHour) || at > d) return { ok: false, reason: "Can't move an entry into the future" };
+  next.day = day; next.at = iso(at); next.tz = -at.getTimezoneOffset();
+  if (day !== e.day && !e.originalDay) next.originalDay = e.day; // HIST-13
+  if (next.originalDay === day) delete next.originalDay;
+  if (o.minutes != null && o.minutes !== '') {
+    const m = Math.max(0, Math.round(+o.minutes) || 0);
+    if (m !== (e.minutes || 0)) { next.minutes = m || null; next.seconds = null; if (e.workSeconds != null && !e.sessionId) next.workSeconds = m * 60; } // `seconds` is the part past whole minutes
+  }
+  if (o.count != null && o.count !== '') { const c = Math.max(0, Math.round(+o.count) || 0); if (c !== (e.count || 0)) next.count = c; }
+  if (!next.done && !(next.minutes > 0) && !(next.count > 0)) return { ok: false, reason: 'Nothing left to count: delete the entry instead' };
+  if (task && ((next.minutes || 0) !== (e.minutes || 0) || (next.count || 0) !== (e.count || 0)) && (e.points || 0) === pointsFor(task, { minutes: e.minutes || 0, count: e.count || 0 }))
+    next.points = pointsFor(task, { minutes: next.minutes || 0, count: next.count || 0 });
+  if (o.note !== undefined) { const n = cleanNote(o.note); if (n) next.note = n; else delete next.note; }
+  return { ok: true, entry: touch(db, 'entries', next, now) };
+}
 function recentEntries(db, taskId, viewDay, n) { // task detail's recent entries, newest first by day then time
   return Object.values(db.entries).filter(e => live(e) && e.taskId === taskId && e.day <= viewDay)
     .sort((a, b) => (a.day !== b.day ? (a.day < b.day ? 1 : -1) : (a.at < b.at ? 1 : -1))).slice(0, n || 5);
@@ -854,6 +887,9 @@ function gestureEnd(g) {
 const planRowId = (planId, taskId) => planId + '|' + taskId;
 const normDays = days => [...new Set((days || []).map(Number).filter(d => d >= 0 && d <= 6 && d === Math.floor(d)))].sort((a, b) => a - b);
 function plansList(db) { return Object.values(db.plans).filter(live).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1)); }
+// MR-45: a plan is active on a day unless it repeats on chosen weekdays and that day isn't one (one-off and every-day plans always are)
+function planActiveOn(plan, day) { return plan.kind === 'oneoff' || !plan.days || !plan.days.length || plan.days.indexOf(weekday(day)) >= 0; }
+function nextActiveDay(plan, day) { for (let i = 0; i <= 7; i++) { const d = addDays(day, i); if (planActiveOn(plan, d)) return d; } return day; }
 function addPlan(db, f, day, now) { // PLAN-14
   const name = String((f && f.name) || '').trim();
   if (!name) return null;
@@ -915,6 +951,19 @@ function movePlanRow(db, planId, taskId, beforeTaskId, now) { // PLAN-26: before
     return movePlanRow(db, planId, taskId, beforeTaskId, now);
   }
   return update(db, 'planRows', id, { order: v }, now);
+}
+function movePlan(db, planId, beforePlanId, now) { // MR-46: drag a plan's tab before another plan's tab, or to the end when beforePlanId is empty
+  if (!live(db.plans[planId]) || planId === beforePlanId) return null;
+  const list = plansList(db).filter(p => p.id !== planId);
+  const i = beforePlanId ? list.findIndex(p => p.id === beforePlanId) : list.length;
+  if (i < 0) return null;
+  const a = list[i - 1], b = list[i], v = orderBetween(a ? a.order : null, b ? b.order : null);
+  const squeezed = (a && Math.abs(v - a.order) < 1e-6) || (b && Math.abs(b.order - v) < 1e-6);
+  if (squeezed) { // the gap is used up: space the plans out once
+    list.forEach((p, k) => update(db, 'plans', p.id, { order: (k + 1) * 1000 }, now));
+    return movePlan(db, planId, beforePlanId, now);
+  }
+  return update(db, 'plans', planId, { order: v }, now);
 }
 
 // ---------------------------------------------------------------- plans (slice 2, step 2.2): which rows are done, "What's on today", complete days
@@ -1027,11 +1076,12 @@ function isCompleteDay(db, day) {
 }
 /** Where a plan row's window starts (PLD-2, PLD-3): today for an every-day plan; the latest repeat day for a
  *  plan with chosen days (so its off days keep the last ticks); the day it was added for a one-off plan. */
+// MR-47 (replaces PLD-2): on a day a plan with chosen days doesn't run, its window is its NEXT run day, which is after the day
+// being viewed, so nothing in it is ticked yet: the plan shows how that day will start. Its own run days show their own ticks.
 function planWindowStart(plan, row, day) {
   if (plan.kind === 'oneoff') return row.addedDay || day;
   if (!plan.days || !plan.days.length) return day;
-  for (let i = 0; i < 7; i++) { const d = addDays(day, -i); if (plan.days.indexOf(weekday(d)) >= 0) return d; }
-  return day;
+  return nextActiveDay(plan, day);
 }
 /** One plan on one day: its rows with done / plan-goal progress (PLAN-6, PLAN-7, PLAN-20..23). */
 function planView(db, planId, day) {
@@ -1123,7 +1173,7 @@ function putBack(db, planId, taskId, day, now) { // PLAN-30: "Put back" from Rec
 // ---------------------------------------------------------------- timers (slice 3, step 3.1): pure rules on a plain timer state
 // PLAN-SLICE-3-TIMERS.md. The running timer is a plain object kept in this device's key (TBAR-4, MN-13); time is a list of
 // segments {start, end, phase} in ms, so paused time and break time never count as work (TMR-17, TMR-18, MN-16).
-const TIMER_MIN_SAVE_S = 60;
+// MR-48: sessions under a minute are saved too; only a session with no time at all (and nothing done or counted) isn't
 function timerStart(f, nowMs) { // f: {mode:'stopwatch'|'pomo', taskId, name, rate:{amount, per}, work, brk} (TMR-2, TMR-4, TMR-11)
   const mode = f.mode === 'pomo' ? 'pomo' : 'stopwatch';
   const rate = f.rate && +f.rate.amount > 0 && +f.rate.per > 0 ? { amount: +f.rate.amount, per: +f.rate.per } : null;
@@ -1192,7 +1242,7 @@ function timerFinish(db, st, o, now) {
   const nowMs = +now, t = timerTotals(st, nowMs), task = st.taskId && live(db.tasks[st.taskId]) ? db.tasks[st.taskId] : null;
   const done = task && task.type !== 'evergreen' && o.done ? 1 : 0;
   const count = task && task.log === 'count' ? Math.max(0, Math.floor(+o.count || 0)) : 0;
-  if (t.workSec < TIMER_MIN_SAVE_S && !done && !count) return { ok: false, reason: 'too short', workSec: t.workSec };
+  if (t.workSec < 1 && !done && !count) return { ok: false, reason: 'empty', workSec: t.workSec };
   const carry = st.rate ? (db.meta.pointsCarry || 0) + timerRatePoints(st, nowMs) : 0, ratePts = Math.floor(carry + 1e-9);
   if (st.rate) db.meta.pointsCarry = Math.round((carry - ratePts) * 1e6) / 1e6;
   const fixed = done && task.points && task.points.mode === 'fixed' ? +task.points.fixed || 0 : 0;
@@ -1284,7 +1334,7 @@ function planTimerFinish(db, st, now) {
   const nowMs = +now, s = planBank(st, nowMs), t = timerTotals(s, nowMs), day = dayFor(new Date(s.startedAt), db.settings.resetHour);
   const rows = s.plan.order.map(id => ({ id, task: live(db.tasks[id]) ? db.tasks[id] : null, it: s.plan.items[id] })) // MN-12: a deleted task keeps nobody else's numbers
     .filter(x => x.task && (x.it.sec >= 1 || x.it.done || x.it.count));
-  if (t.workSec < TIMER_MIN_SAVE_S && !rows.some(x => x.it.done || x.it.count)) return { ok: false, reason: 'too short', workSec: t.workSec };
+  if (t.workSec < 1 && !rows.some(x => x.it.done || x.it.count)) return { ok: false, reason: 'empty', workSec: t.workSec };
   const sess = makeEntry(db, { kind: 'session', day, name: s.name, minutes: Math.floor(t.workSec / 60) || null, seconds: t.workSec % 60 || null,
     pomo: s.pomo ? s.pomo.work + '/' + s.pomo.brk : null, workSeconds: t.workSec, breakSeconds: s.pomo ? t.breakSec : null, points: 0 }, now);
   let carry = db.meta.pointsCarry || 0, rated = false; // PTS-7: fractions carry over, row by row and to the next session
@@ -1438,15 +1488,15 @@ const api = {
   normTask, currentGoal, goalFor, withGoal, addTask, editTask, orderBetween, reorder, setGroup, sortedBy,
   pointsFor, hasPoints, makeEntry, contributions, valueOf, lifetimePoints, tasksDoneOn, index,
   hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, recentValues, investedMinutes,
-  logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, recentEntries,
+  logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, editEntry, recentEntries,
   recurInfo, stepCycleStart, stepsState, toggleStep, addStep, renameStep, removeStep, moveStep,
   BACKUPS_KEPT, backupOf, backupBefore, backupDue, pruneBackups, backupToDropForSpace, restoreBackup,
   applyChip, matchTask, buildTasksView,
   gestureStart, gestureMove, gestureHold, gestureEnd, HOLD_MS,
   isOldMarker, convertOld, previewImport, topLevelEntries,
-  plansList, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow,
+  plansList, planActiveOn, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
   todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, moveToPlan, recentlyCleared, putBack, todayView,
-  TIMER_MIN_SAVE_S, timerStart, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
+  timerStart, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
   setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, clearPlan, dayDone
 };
 root.DoneCore = api;
