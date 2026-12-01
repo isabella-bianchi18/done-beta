@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Done! Beta">
+<title>Done! Beta</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <header id="top">
+    <div class="titlebar"><span class="title" id="app-title">Done! Beta</span><span class="pts" id="pts"></span></div>
+    <div id="banners"></div>
+    <div class="day" id="daypicker"></div>
+  </header>
+  <main>
+    <section id="pane-plan" class="pane"></section>
+    <section id="pane-tasks" class="pane"></section>
+    <section id="pane-history" class="pane"></section>
+    <section id="pane-more" class="pane"></section>
+  </main>
+</div>
+<nav id="nav">
+  <button data-tab="plan"><i>📋</i>Plan</button>
+  <button data-tab="tasks"><i>✅</i>Tasks</button>
+  <button data-tab="history"><i>📅</i>History</button>
+  <button data-tab="more"><i>⋯</i>More</button>
+</nav>
+<div id="toasts"></div>
+<div class="ctx" id="ctx"></div>
+<div class="sheet-bg" id="sheet-bg"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+<script src="core.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
