@@ -30,6 +30,7 @@
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 * { box-sizing: border-box; }
+html { scrollbar-gutter: stable; } /* morning round: the page scrollbar's space is always kept, so switching between a long and a short plan never shifts the layout sideways */
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
 button { font: inherit; color: inherit; }
 button:disabled { opacity: .45; cursor: default; }
@@ -74,7 +75,7 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 /* task cards: old .tcard, whole card in the category colour */
 .sw { position: relative; margin-bottom: 8px; border-radius: var(--radius); overflow: hidden; }
 .sw .lay { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 18px; font-weight: 700; color: var(--on-accent); opacity: 0; }
-.sw .lay.plan { background: var(--accent); justify-content: flex-start; } .sw .lay.pin { background: #f59e0b; justify-content: flex-end; }
+.sw .lay.plan { background: var(--accent); justify-content: center; right: auto; width: 80px; padding: 0; font-size: .75rem; } .sw .lay.pin { background: #f59e0b; justify-content: center; left: auto; width: 80px; padding: 0; font-size: .75rem; } /* MR-33: an 80 px strip under the card, as in the old app */
 .sw.drop-before { box-shadow: inset 0 3px 0 var(--accent-dark); } .sw.drop-after { box-shadow: inset 0 -3px 0 var(--accent-dark); }
 .card { position: relative; background: var(--accent-soft); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: pointer; }
 .card.tint-growth { background: var(--growth-tint); } .card.tint-home { background: var(--home-tint); } .card.tint-work { background: var(--work-tint); }
@@ -97,20 +98,21 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 .cat-growth { background: var(--growth); } .cat-home { background: var(--home); } .cat-work { background: var(--work); }
 
 /* groups: a coloured header band, members indented under a matching line */
-.group { margin-bottom: 8px; border-left: 3px solid var(--gcol, var(--grp-0)); border-radius: 2px; }
+.group { margin: 4px 0 10px; background: linear-gradient(var(--gcol, var(--grp-0)), var(--gcol, var(--grp-0))) 4px 42px / 3px calc(100% - 50px) no-repeat; } /* the old app's indent line under the header */
 .group.drop .gh { outline: 2px solid var(--accent-dark); }
-.gh { background: var(--gcol, var(--grp-0)); border-radius: 0 10px 10px 0; padding: 8px 10px; display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: .9rem; color: var(--accent-dark); cursor: pointer; flex-wrap: wrap; margin-bottom: 8px; }
-.gh .cnt { font-weight: 400; font-size: .78rem; color: var(--dim); }
-.gh .ar { font-size: .75rem; }
-.gbtns { margin-left: auto; display: flex; gap: 4px; } .gbtns button { border: none; background: var(--card); border-radius: 12px; font-size: .7rem; font-weight: 600; padding: 4px 9px; cursor: pointer; color: var(--text); }
-.group .sw { margin-left: 10px; }
+.gh { background: var(--gcol, var(--grp-0)); border-radius: 8px; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: .8rem; color: var(--accent-dark); cursor: pointer; margin: 4px 0 6px; min-height: 34px; }
+.gh .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .gh .ar { display: inline-block; width: 1.1em; font-size: .7rem; }
+.gh .cnt { flex: none; font-weight: 400; font-size: .7rem; color: var(--dim); }
+
+.gbtns { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; } .gbtns button { border: none; background: var(--neutral); border-radius: 8px; font-size: .7rem; font-weight: 600; padding: 4px 8px; cursor: pointer; color: var(--text); }
+.group > .sw, .group > .gbar { margin-left: 17px; }
 .restlist .card { padding: 8px 12px; }
 .more { background: none; border: none; color: var(--accent-dark); font-weight: 600; padding: 4px 2px; cursor: pointer; }
 .empty { color: var(--dim); font-size: .88rem; padding: 18px 4px; text-align: center; } .empty.small { padding: 8px 4px; font-size: .82rem; }
 .later { text-align: center; padding: 60px 20px; color: var(--dim); } .later b { color: var(--text); font-size: 1.2rem; }
 
 /* bottom nav: old .bnav / .nbtn with the underline */
-nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; background: var(--card); border-top: 1px solid var(--border); z-index: 20; padding: 8px 0 max(20px, calc(env(safe-area-inset-bottom) + 8px)); box-shadow: 0 -1px 4px rgba(0, 0, 0, .03); }
+nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; background: var(--card); border-top: 1px solid var(--border); z-index: 20; padding: 8px 0 env(safe-area-inset-bottom, 0px); box-shadow: 0 -1px 4px rgba(0, 0, 0, .03); } /* MR-29: only the home-indicator inset, no 20 px floor (the old app had no inset at all, so its floor never added to one) */
 nav button { flex: 1; max-width: 120px; background: none; border: none; padding: 8px 4px; font-size: .7rem; color: var(--dim); cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; position: relative; }
 nav button i { display: block; font-style: normal; font-size: 1.3rem; }
 nav button.on { color: var(--accent-dark); font-weight: 700; }
@@ -119,10 +121,10 @@ nav button.on::after { content: ''; position: absolute; bottom: 0; left: 25%; ri
 /* drag, as in the old app: a copy of the card follows the pointer and a pale gap shows where it will land */
 .drag-clone { position: fixed; z-index: 50; margin: 0 !important; pointer-events: none; opacity: .9; transform: scale(1.03); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
 .drag-placeholder { margin-bottom: 8px; border-radius: 14px; background: var(--accent); opacity: .15; }
-.group .drag-placeholder { margin-left: 10px; }
+.group .drag-placeholder { margin-left: 17px; }
 
 /* toasts: the old pill toast with a yellow Undo */
-#toasts { position: fixed; left: 0; right: 0; bottom: calc(88px + env(safe-area-inset-bottom)); z-index: 60; display: flex; justify-content: center; pointer-events: none; }
+#toasts { position: fixed; left: 0; right: 0; bottom: calc(81px + env(safe-area-inset-bottom)); z-index: 60; display: flex; justify-content: center; pointer-events: none; }
 /* Review should-fix 1: over the page, a toast sits on a strip in the page colour, just above the bottom tabs, so no
    card button can show half under it and be tapped by mistake; while it shows, the page gets room to scroll clear of it. */
 #toasts:has(.toast) { background: var(--bg); padding: 6px 0; pointer-events: auto; }
@@ -226,8 +228,10 @@ svg .run { fill: none; stroke: var(--dim); stroke-width: 2; vector-effect: non-s
 .srow { display: flex; align-items: center; gap: 6px; background: rgba(255, 255, 255, .7); border-radius: 8px; padding: 3px 6px; }
 @media (prefers-color-scheme: dark) { .srow { background: rgba(0, 0, 0, .2); } }
 .srow.on .stext { color: var(--dim); text-decoration: line-through; }
-.srow.drop-before { box-shadow: inset 0 3px 0 var(--accent-dark); } .srow.drop-after { box-shadow: inset 0 -3px 0 var(--accent-dark); }
-.srow.lifted { box-shadow: 0 6px 16px rgba(0, 0, 0, .2); }
+.srow.drop-before, .pdeck.drop-before { box-shadow: inset 0 3px 0 var(--accent-dark); } .srow.drop-after, .pdeck.drop-after { box-shadow: inset 0 -3px 0 var(--accent-dark); }
+.srow.lifted, .pdeck.lifted { box-shadow: 0 6px 16px rgba(0, 0, 0, .2); }
+.pdeck { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.pdeck .pdname { flex: 1; min-width: 0; }
 .stbox { width: 20px; height: 20px; flex: none; border-radius: 5px; border: 2px solid var(--success); background: none; color: var(--success); font-size: .7rem; cursor: pointer; padding: 0; }
 .srow.on .stbox { background: var(--success); color: #fff; }
 .stext { flex: 1; min-width: 0; text-align: left; background: none; border: none; padding: 4px 2px; font-size: .85rem; cursor: text; overflow-wrap: anywhere; }
@@ -250,12 +254,13 @@ svg .run { fill: none; stroke: var(--dim); stroke-width: 2; vector-effect: non-s
 .phead h3 { margin: 0; font-size: 1.05rem; color: var(--accent-dark); overflow-wrap: anywhere; }
 .pmeta { font-size: .78rem; color: var(--dim); margin: 3px 0 8px; }
 .pcard .pbar { margin-bottom: 8px; }
-.prow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 2px; border-top: 1px solid var(--border); touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: pointer; }
+.prow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 2px; border-top: 1px solid var(--border); touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: pointer; }
 .prow .nm { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .prow.done .nm { color: var(--dim); text-decoration: line-through; font-weight: 500; }
 .prow.done .ck { background: var(--success); color: #fff; }
 .prow .ck { width: 28px; height: 28px; font-size: .85rem; }
 .ppill { font-size: .7rem; background: var(--accent-soft); color: var(--accent-dark); border-radius: 10px; padding: 2px 8px; white-space: nowrap; }
+.ppill.own { background: transparent; color: var(--dim); box-shadow: inset 0 0 0 1px var(--border); } /* MR-25: the task's own goal, dimmer than a plan goal (old app) */
 .pcard h4.also { margin: 14px 2px 4px; font-size: .85rem; color: var(--dim); }
 .prow .inlog { flex-basis: 100%; }
 /* Plan tab (slice 2, step 2.5): your own plans */
@@ -276,16 +281,18 @@ svg .run { fill: none; stroke: var(--dim); stroke-width: 2; vector-effect: non-s
 .tpts { text-align: center; color: #f59e0b; font-weight: 600; }
 .twork { text-align: center; margin: 8px 0 4px; overflow-wrap: anywhere; }
 .tpaused { text-align: center; }
+.ttot { text-align: center; font-variant-numeric: tabular-nums; }
 .tsum { overflow-wrap: anywhere; }
 .sugs { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .sug { text-align: left; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 10px; padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
-#tbar { position: fixed; left: 50%; transform: translateX(-50%); width: min(448px, calc(100% - 32px)); bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 55; display: flex; align-items: center; gap: 8px; background: var(--accent-dark); color: #fff; border-radius: 14px; padding: 8px 10px 8px 14px; box-shadow: var(--shadow); cursor: pointer; }
+#tbar { position: fixed; left: 50%; transform: translateX(-50%); width: min(448px, calc(100% - 32px)); bottom: calc(77px + env(safe-area-inset-bottom)); z-index: 55; display: flex; align-items: center; gap: 8px; background: var(--accent-dark); color: #fff; border-radius: 14px; padding: 8px 10px 8px 14px; box-shadow: var(--shadow); cursor: pointer; }
+#tbar[hidden] { display: none; }
 #tbar .tb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: .9rem; }
 #tbar .tb-time { font-variant-numeric: tabular-nums; font-weight: 700; }
 #tbar button { flex: none; border: none; background: rgba(255, 255, 255, .22); color: #fff; border-radius: 10px; width: 38px; height: 34px; font-size: .95rem; cursor: pointer; }
 body.has-timer .app { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
 body.has-timer:has(#toasts .toast) .app { padding-bottom: calc(230px + env(safe-area-inset-bottom)); }
-body.has-timer:not(.sheet-open) #toasts { bottom: calc(140px + env(safe-area-inset-bottom)); }
+body.has-timer:not(.sheet-open) #toasts { bottom: calc(133px + env(safe-area-inset-bottom)); }
 /* Timers (slice 3, step 3.3): Pomodoro */
 .tphase { text-align: center; font-weight: 700; font-size: 1.05rem; color: var(--dim); }
 .tover { text-align: center; font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent-dark); margin: 6px 0; }
@@ -299,3 +306,20 @@ body.has-timer:not(.sheet-open) #toasts { bottom: calc(140px + env(safe-area-ins
 .pt-clock { font-size: 1.8rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent-dark); }
 .pt-meta { font-size: .82rem; color: var(--dim); min-height: 1em; overflow-wrap: anywhere; }
 .ptfin b { color: var(--dim); }
+/* MR-27: iOS zooms in on any field under 16 px and never zooms back out. On phones every field is at least 16 px
+   (bigger ones stay bigger). !important so no later, more specific rule can shrink one again. User zoom stays allowed. */
+@media (max-width: 700px), (hover: none) { input, textarea, select { font-size: max(16px, 1em) !important; } }
+/* MR-31 (Isabella: nothing ever zooms): no pinch anywhere, no double-tap zoom on buttons. Cards and rows keep pan-y. */
+html, body { touch-action: pan-x pan-y; }
+button { touch-action: manipulation; }
+/* MR-32: a sleeping / resting card is one line: the name shrinks with an ellipsis, "· back in 3 days" never does */
+.card.resting.one { flex-wrap: nowrap; }
+.card.resting.one .rline { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; }
+.card.resting.one .rline .nm { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.resting.one .rstreak { flex: none; white-space: nowrap; font-size: .75rem; color: #b45309; }
+.card.resting.one .rback { flex: none; margin-left: auto; white-space: nowrap; font-size: .85rem; font-weight: 600; color: var(--accent-dark); } /* MR-32: the old app's right-aligned ↻ marker */
+/* MR-35: the Tasks-tab chips show their full words down to 320 px: tighter gap, padding and border, same 12 px text */
+#chips .row { gap: 3px; }
+#chips .chip { padding: 4px 0; border-width: 1.5px; }
+#chips .chip b { letter-spacing: -.1px; }
+@media (max-width: 420px) { #chips .chip b { font-size: 11px; letter-spacing: -.35px; word-spacing: -1.5px; } #chips .row { gap: 2px; } #chips .chip { border-width: 1px; } } /* 11 px is the smallest legible size; at 320 px the type chips still don't fit (see MR-35) */

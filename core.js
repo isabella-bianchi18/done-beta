@@ -828,7 +828,7 @@ function restList(items, label) {
 // TAP_SLOP is a tap. A hold that is released without moving is a drop, never a tap (old bug C10).
 // With a mouse there is no wait: once the button is down, a move past TAP_SLOP that is mostly up/down
 // is a drag straight away (a mouse never scrolls by dragging); a mostly sideways one is still a swipe.
-const TAP_SLOP = 5, HOLD_SLOP = 8, SWIPE_MIN = 70, HOLD_MS = 400;
+const TAP_SLOP = 5, HOLD_SLOP = 8, SWIPE_MIN = 50, HOLD_MS = 400; // MR-33: the old app's 50 px swipe threshold (the card's travel stops at 80 px)
 function gestureStart(x, y, opts) { return { x0: x, y0: y, dx: 0, dy: 0, mode: 'pending', mouse: !!(opts && opts.mouse), noSwipe: !!(opts && opts.noSwipe) }; }
 function gestureHold(g) {
   if (g.mode === 'pending' && Math.abs(g.dx) <= HOLD_SLOP && Math.abs(g.dy) <= HOLD_SLOP) return Object.assign({}, g, { mode: 'drag' });
@@ -930,25 +930,36 @@ function dayEditOf(db, day, taskId) { const e = db.dayEdits[day + '|' + taskId];
 function todayList(db, day) {
   const tasks = Object.values(db.tasks).filter(t => live(t) && !t.archived && (!createdDayOf(db, t) || createdDayOf(db, t) <= day))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
-  const main = [], also = [];
+  const main = [], also = [], hand = {}, edits = {};
+  Object.values(db.dayEdits).forEach(x => { if (live(x) && x.day <= day && (x.op === 'add' || x.op === 'remove')) (edits[x.taskId] = edits[x.taskId] || []).push(x); });
   tasks.forEach(t => {
-    const e = dayEditOf(db, day, t.id);
-    if (e && e.op === 'remove') return; // PLAN-11/34: taken out by hand for this day only
-    if (dueAtStart(db, t, day) || (e && e.op === 'add')) { main.push(t.id); return; }
+    const e = dayEditOf(db, day, t.id), due = dueAtStart(db, t, day);
+    if (e && e.op === 'remove') { if (due) also.push(t.id); return; } // MR-37: an autofilled task taken out moves to "Also available" for the day; a hand-added one leaves
+    const c = e && e.op === 'add' ? e : !due && carriedAdd(db, t, day, edits[t.id]);
+    if (c) hand[t.id] = c.at;
+    if (due || c) { main.push(t.id); return; }
     if (t.type !== 'one-time') return;
     const before = contributions(db, t.id, addDays(day, -1));
     if (oneTimeFinished(t, before) || (t.sleepUntil && t.sleepUntil > day) || hasMark(db, t.id, day, 'skip') || hasMark(db, t.id, day, 'hide')) return;
     also.push(t.id); // PLAN-39
   });
   // hand-added tasks go after the automatic ones, in the order they were added
-  const auto = main.filter(id => (dayEditOf(db, day, id) || {}).op !== 'add'), added = main.filter(id => (dayEditOf(db, day, id) || {}).op === 'add')
-    .sort((a, b) => (dayEditOf(db, day, a).at < dayEditOf(db, day, b).at ? -1 : 1));
+  const auto = main.filter(id => !hand[id]), added = main.filter(id => hand[id]).sort((a, b) => (hand[a] < hand[b] ? -1 : 1));
   const out = auto.concat(added), ord = id => (dayEditOf(db, day, id) || {}).order;
   if (out.some(id => ord(id) != null)) { // PLAN-26: a hand reorder of the day's list; tasks it doesn't cover keep their place after it
     const placed = out.filter(id => ord(id) != null).sort((a, b) => ord(a) - ord(b));
     return { main: placed.concat(out.filter(id => ord(id) == null)), also };
   }
   return { main: out, also };
+}
+/** MR-37: a task added by hand on an earlier day carries over each day until it's done (on a day before this one) or
+ *  removed. Returns that "add" record, or null. `list` holds the task's add / remove records up to `day`. */
+function carriedAdd(db, t, day, list) {
+  const recs = (list || []).filter(x => x.day < day).sort((a, b) => (a.day < b.day ? 1 : -1));
+  const last = recs[0];
+  if (!last || last.op !== 'add') return null;
+  for (let d = last.day; d < day; d = addDays(d, 1)) if (dayDone(db, t, d)) return null;
+  return last;
 }
 function setDayEdit(db, day, taskId, op, now) {
   if (!live(db.tasks[taskId])) return null;
@@ -1012,7 +1023,7 @@ function isCompleteDay(db, day) {
     if (e.op === 'remove') ids = ids.filter(id => id !== e.taskId);
   });
   ids = ids.filter(id => live(db.tasks[id]));
-  return ids.length > 0 && ids.every(id => dayDone(db, db.tasks[id], day));
+  return ids.length > 0 && ids.every(id => todayRow(db, day, id).done); // a day's goal on a row counts (morning round)
 }
 /** Where a plan row's window starts (PLD-2, PLD-3): today for an every-day plan; the latest repeat day for a
  *  plan with chosen days (so its off days keep the last ticks); the day it was added for a one-off plan. */
@@ -1041,8 +1052,22 @@ function planView(db, planId, day) {
   });
   return { plan, rows, done: rows.filter(x => x.done).length, total: rows.length };
 }
+/** Morning round: a goal for a task on "What's on today", for that day only. Empty or 0 removes it. */
+function setTodayGoal(db, day, taskId, target, now) {
+  if (!live(db.tasks[taskId])) return null;
+  const g = +target > 0 ? { target: +target } : null, e = dayEditOf(db, day, taskId);
+  if (e) return update(db, 'dayEdits', e.id, { planGoal: g }, now);
+  if (!g) return null;
+  return touch(db, 'dayEdits', { id: day + '|' + taskId, day, taskId, op: 'keep', planGoal: g, at: iso(now), deletedAt: null }, now);
+}
+function todayRow(db, day, id) { // done by the day's goal when it has one, otherwise by the task's own rules
+  const t = db.tasks[id], e = dayEditOf(db, day, id), g = e && e.planGoal;
+  if (!g) return { taskId: id, done: dayDone(db, t, day), goal: null, current: null, start: day };
+  const current = valueOf(t, contributions(db, id, day, day));
+  return { taskId: id, done: current >= g.target, goal: g, current, start: day };
+}
 function todayView(db, day) { // "What's on today" in the same shape, plus "Also available"
-  const L = todayList(db, day), row = id => ({ taskId: id, done: dayDone(db, db.tasks[id], day), goal: null, current: null, start: day });
+  const L = todayList(db, day), row = id => todayRow(db, day, id);
   const rows = L.main.map(row).filter(r => !(r.done && (dayEditOf(db, day, r.taskId) || {}).hidden)); // PLD-5: cleared done rows are not drawn
   return { rows, also: L.also.map(row), done: rows.filter(x => x.done).length, total: rows.length };
 }
@@ -1124,24 +1149,36 @@ function timerTotals(st, nowMs) { // whole seconds of work and of break so far
 function timerPhase(st, nowMs) { // Pomodoro: the current phase, its running seconds, what's left and the overtime (TMR-12, TMR-14, TMR-15)
   if (!st.pomo) return null;
   const ms = st.segs.filter(g => g.start >= st.pomo.phaseStart).reduce((s, g) => s + segMs(g, nowMs), 0);
-  const sec = Math.floor(ms / 1000), lenSec = st.pomo.len * 60;
+  const sec = Math.floor(ms / 1000), lenSec = Math.round(st.pomo.len * 60);
   return { phase: st.pomo.phase, sec, lenSec, left: Math.max(0, lenSec - sec), over: Math.max(0, sec - lenSec), ended: sec >= lenSec };
 }
-/** TMR-16: running over a phase offers a longer next phase in proportion to the work/break ratio
- *  (10/5: 20 minutes of work offers a 10-minute break; a 10-minute break offers 20 minutes of work). null when it wouldn't be longer. */
-function overrunOffer(st, nowMs) {
+/** MR-13 exchange rate (replaces MR-9): rate = base work / base break. The next phase is its BASE length plus the time over
+ *  (or minus the time short) of this phase's offered length, converted by the rate: work time / rate = break time, break time x rate
+ *  = work time. 25/5: 30 min of work offers a 6:00 break; 8 min of that 6:00 break offers 35:00 of work. */
+function pomoExchange(st, nowMs) {
   const p = timerPhase(st, nowMs);
-  if (!p || !p.ended) return null;
-  const work = p.phase === 'work', normal = work ? st.pomo.brk : st.pomo.work;
-  const offer = Math.round(p.sec / 60 * (work ? st.pomo.brk / st.pomo.work : st.pomo.work / st.pomo.brk));
-  return offer > normal ? { minutes: offer, normal } : null;
+  if (!p) return null;
+  const work = p.phase === 'work', normal = work ? st.pomo.brk : st.pomo.work, rate = st.pomo.work / st.pomo.brk;
+  const delta = p.sec - p.lenSec; // seconds over (+) or short (-) of this phase's offered length
+  return { p, normal, sec: Math.round(normal * 60 + (work ? delta / rate : delta * rate)) };
+}
+function overrunOffer(st, nowMs) { // TMR-16: null unless the phase ran over its offered length
+  const x = pomoExchange(st, nowMs);
+  if (!x || !(x.p.over > 0)) return null;
+  return x.sec > x.normal * 60 ? { minutes: x.sec / 60, sec: x.sec, normal: x.normal } : null;
+}
+function shortenOffer(st, nowMs) { // Skip before the end: the same rule, at least 1 second (a 0-second phase can't run)
+  const x = pomoExchange(st, nowMs);
+  if (!x || x.p.ended) return null;
+  const sec = Math.max(1, x.sec);
+  return sec < x.normal * 60 ? { minutes: sec / 60, sec, normal: x.normal } : null;
 }
 function timerSwitch(st, nowMs, nextLen) { // Skip to Break / Skip Break / Start break / Let's go! (TMR-13..15); also resumes
   if (!st.pomo) return st;
   const s = clone(st);
   if (!s.paused) s.segs[s.segs.length - 1].end = nowMs;
   const next = s.pomo.phase === 'work' ? 'break' : 'work';
-  s.pomo.phase = next; s.pomo.len = Math.max(1, Math.round(+nextLen || (next === 'work' ? s.pomo.work : s.pomo.brk))); s.pomo.phaseStart = nowMs;
+  s.pomo.phase = next; s.pomo.len = Math.max(1 / 60, Math.round((+nextLen || (next === 'work' ? s.pomo.work : s.pomo.brk)) * 60) / 60); s.pomo.phaseStart = nowMs; // len in minutes, to the second
   s.segs.push({ start: nowMs, end: null, phase: next }); s.paused = false;
   return s;
 }
@@ -1171,8 +1208,8 @@ function timerFinish(db, st, o, now) {
 }
 function fmtClock(sec) { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60, p = n => String(n).padStart(2, '0'); return (h ? h + ':' + p(m) : m) + ':' + p(s); }
 function fmtLong(sec) { // TMR-10: "1 hour 25 minutes", never "85 minutes"
-  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
-  return h ? pl(h, 'hour') + (m ? ' ' + pl(m, 'minute') : '') : m ? pl(m, 'minute') : pl(sec, 'second');
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60, pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+  return [h ? pl(h, 'hour') : '', m ? pl(m, 'minute') : '', x || (!h && !m) ? pl(x, 'second') : ''].filter(Boolean).join(' ');
 }
 
 // ---------------------------------------------------------------- timers (slice 3, step 3.4): the plan timer (PTMR-1..11)
@@ -1212,11 +1249,11 @@ function planBank(st, nowMs) { // the current task's time goes onto its own row
   s.plan.curFrom = w;
   return s;
 }
-function planTimerDone(st, nowMs, count) { // PTMR-4/5: Done ticks the current task and moves on; PTMR-8 the last one ends the queue
-  const s = planBank(st, nowMs), id = s.plan.cur;
+function planTimerDone(st, nowMs, count, again) { // PTMR-4/5: Done ticks the current task and moves on; PTMR-8 the last one ends the queue
+  const s = planBank(st, nowMs), id = s.plan.cur; // MR-20: `again` (a plan goal of 3 times, 1 done) counts it and keeps it the current task (MR-24)
   if (!id) return s;
-  s.plan.items[id].done = 1; s.plan.items[id].count = Math.max(0, Math.floor(+count || 0));
-  s.plan.queue = s.plan.queue.filter(x => x !== id);
+  s.plan.items[id].done += 1; s.plan.items[id].count += Math.max(0, Math.floor(+count || 0));
+  if (!again) s.plan.queue = s.plan.queue.filter(x => x !== id); // MR-24: a goal not met yet (1/3) stays the current task, ready to go again
   s.plan.cur = s.plan.queue[0] || null;
   return s;
 }
@@ -1233,6 +1270,13 @@ function planTimerUp(st, taskId, nowMs) { // PTMR-6: ↑ moves a task up the on-
   const s = planBank(st, nowMs), q = s.plan.queue;
   q.splice(i, 1); q.splice(i - 1, 0, taskId);
   s.plan.cur = q[0];
+  return s;
+}
+function planTimerMove(st, taskId, to) { // MR-17: drag an On deck task to position `to` (1 = next); the current task keeps timing
+  const q = st.plan.queue, i = q.indexOf(taskId);
+  if (i <= 0) return st;
+  const s = clone(st), sq = s.plan.queue, j = Math.max(1, Math.min(sq.length - 1, Math.floor(+to) || 1));
+  sq.splice(i, 1); sq.splice(j, 0, taskId);
   return s;
 }
 /** Stop (or the last Done): one session entry and one task entry per task worked on (PTMR-9, PTMR-10). */
@@ -1401,8 +1445,8 @@ const api = {
   gestureStart, gestureMove, gestureHold, gestureEnd, HOLD_MS,
   isOldMarker, convertOld, previewImport, topLevelEntries,
   plansList, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow,
-  todayList, todayAdd, todayRemove, todayHide, lastCompletionIn, todayMove, moveToPlan, recentlyCleared, putBack, todayView,
-  TIMER_MIN_SAVE_S, timerStart, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, timerSwitch, timerRatePoints, timerFinish, fmtClock, fmtLong,
+  todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, moveToPlan, recentlyCleared, putBack, todayView,
+  TIMER_MIN_SAVE_S, timerStart, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
   setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, clearPlan, dayDone
 };
 root.DoneCore = api;

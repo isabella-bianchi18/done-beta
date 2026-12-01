@@ -197,7 +197,9 @@ function setViewDay(d) {
   render();
 }
 function renderNav() {
-  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  // MR-36: on a timer page the bar lights the tab it was opened from (the one Back returns to), e.g. Plan for a plan timer
+  const onTimer = S.tab === 'more' && /^(stopwatch|pomodoro|plantimer)$/.test(S.more) && S.timerFrom, lit = onTimer ? S.timerFrom.tab : S.tab;
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === lit));
   ['plan', 'tasks', 'history', 'more'].forEach(t => { $('pane-' + t).style.display = t === S.tab ? '' : 'none'; });
 }
 function render() {
@@ -225,7 +227,10 @@ function planRowsShown(v) { // PLAN-2: the category filter applies to every plan
 }
 function planRowHtml(r, pid) {
   const t = S.db.tasks[r.taskId], unit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times';
-  const pill = r.goal ? '<span class="ppill">' + esc((r.current || 0) + '/' + r.goal.target + ' ' + unit) + '</span>' : '';
+  // MR-25 (old app's planGoalLine / goalLine): the plan goal when the row has one, otherwise the task's own goal as on its card; never both
+  const g = r.goal ? null : C.goalProgress(S.db, t, S.viewDay, new Date(), S.viewDay);
+  const pill = r.goal ? '<span class="ppill">' + esc((r.current || 0) + '/' + r.goal.target + ' ' + unit) + ((r.current || 0) >= r.goal.target ? ' ✓' : '') + '</span>'
+    : g ? '<span class="ppill own">' + esc(g.current + '/' + g.target + ' ' + unit + ' ' + g.label.toLowerCase()) + (g.current >= g.target ? ' ✓' : '') + '</span>' : '';
   return '<div class="prow' + (r.done ? ' done' : '') + '" data-prow="' + esc(t.id) + '" data-plan="' + esc(pid) + '">' +
     '<button class="ck" data-ck="' + esc(t.id) + '" aria-label="' + (r.done ? 'Done' : 'Tick') + '">✓</button>' +
     '<span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span>' + pill + '</div>';
@@ -248,8 +253,10 @@ function renderPlan() {
     (shown.rows.length ? shown.rows.map(r => planRowHtml(r, S.ptab)).join('') : '<div class="empty">Nothing here. Drag a task in.</div>') +
     '<button class="add padd" data-padd>+ Add tasks</button>';
   if (shown.also.length) h += '<h4 class="also">Also available</h4>' + shown.also.map(r => planRowHtml(r, 'also')).join(''); // PLAN-39
+  const oldRow = p.querySelector('.ptabs'), keep = oldRow ? oldRow.scrollLeft : 0; // the tab row stays where she scrolled it
   p.innerHTML = h + '</section>';
-  showPlanTab();
+  const newRow = p.querySelector('.ptabs'); if (newRow) newRow.scrollLeft = keep;
+  showPlanTab(); // moves it only as far as needed when the selected tab would be cut off
 }
 function showPlanTab() { // the selected tab is always fully in view in the sideways tab row (only the row scrolls, never the page)
   const row = document.querySelector('#pane-plan .ptabs'), on = row && row.querySelector('.ptab.on');
@@ -268,11 +275,15 @@ function openPlanRowSheet(taskId, pid) { // tap a row (not its ✓) or right-cli
   const btn = (k, l, cls) => '<button class="' + (cls || 'sec') + ' wide" data-pr="' + k + '">' + l + '</button>';
   openSheet('<h3>' + esc(t.name) + '</h3>' +
     (also ? btn('commit', '➕ Add to today\'s list', 'pri') + '<div class="hint">Then it counts toward a complete day.</div>' : '') +
-    (today ? btn('remove', '➖ Remove from today') : '') +
+    (today ? (() => { const r = C.todayView(S.db, S.viewDay).rows.find(x => x.taskId === taskId), unit = t.log === 'time' ? 'minutes' : t.log === 'count' ? (t.unit || 'units') : 'times';
+      return '<label>Goal for today (optional)</label><div class="inl"><input id="tg_t" type="number" min="1" inputmode="numeric" placeholder="none" value="' + (r && r.goal ? r.goal.target : '') + '"><span>' + esc(unit) + '</span></div>' +
+        '<div class="btns"><button class="sec" data-pr="goal-clear">Remove goal</button><button class="pri" data-pr="goal">Save goal</button></div>'; })() + btn('remove', '➖ Remove from today') : '') +
     btn('moveto', also ? '📋 Add to a plan…' : '↪️ Move to…') + btn('detail', 'ℹ️ Task details') + '<div class="btns"><button class="sec" data-pr="close">Close</button></div>');
   $('sheet').onclick = e => {
     const b = e.target.closest('[data-pr]'); if (!b) return;
-    const k = b.dataset.pr; closeSheet();
+    const k = b.dataset.pr, gv = $('tg_t') ? $('tg_t').value : ''; closeSheet();
+    if (k === 'goal') act('today-goal', () => C.setTodayGoal(S.db, S.viewDay, taskId, gv, new Date()), +gv > 0 ? '🎯 Goal for today: ' + (+gv) : 'Goal removed');
+    if (k === 'goal-clear') act('today-goal', () => C.setTodayGoal(S.db, S.viewDay, taskId, null, new Date()), 'Goal removed');
     if (k === 'commit') act('today-add', () => C.todayAdd(S.db, S.viewDay, taskId, new Date()), '➕ Added "' + t.name + '" to today\'s list'); // PLAN-41
     if (k === 'remove') act('today-remove', () => C.todayRemove(S.db, S.viewDay, taskId, new Date()), '➖ Removed "' + t.name + '" from today'); // PLAN-11
     if (k === 'moveto') openMoveTo(taskId, pid); // PLAN-27
@@ -341,8 +352,6 @@ function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (ev
   openSheet('<h3>' + esc(p ? p.name : "What's on today") + '</h3>' +
     '<button class="sec wide" data-pm="clear-done">✔️ Clear done</button><button class="sec wide" data-pm="clear-all">🧹 Clear all</button>' +
     '<button class="sec wide" data-pm="cleared">🕘 Recently cleared</button>' +
-    (planTimerModes()[planId] ? '<button class="sec wide" data-pm="timer">▶ Timer: ' + (planTimerModes()[planId] === 'pomo' ? 'Pomodoro' : 'Stopwatch') + ' (change)</button>' : '') + // PTMR-1
-
     (p ? '<button class="sec wide" data-pm="edit">✏️ Rename or change repeat</button><button class="sec wide" data-pm="add">➕ Add tasks</button>' +
       '<button class="sec wide danger" data-pm="delete">🗑 Delete plan</button>' : '') +
     '<div class="btns"><button class="sec" data-pm="close">Close</button></div>');
@@ -352,7 +361,6 @@ function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (ev
     if (k === 'clear-done') clearList(planId, 'done');
     if (k === 'clear-all') clearList(planId, 'all');
     if (k === 'cleared') openCleared(planId);
-    if (k === 'timer') openPlanTimerMode(planId, false);
     if (k === 'edit') openPlanForm(planId);
     if (k === 'add') openPlanPicker(planId);
     if (k === 'delete') { S.ptab = 'today'; act('plan-delete', () => C.deletePlan(S.db, planId, new Date()), 'Deleted "' + p.name + '"'); }
@@ -550,21 +558,26 @@ function timerClock(st) { // Stopwatch: time worked. Pomodoro: the countdown, th
   const ph = C.timerPhase(st, now);
   return ph.ended ? '+' + C.fmtClock(ph.over) : C.fmtClock(ph.left);
 }
+function pomoTotalsText(st) { // MR-12: running totals of the whole session, live
+  const t = C.timerTotals(st, Date.now());
+  return 'So far: 🍅 ' + C.fmtClock(t.workSec) + ' work · ☕ ' + C.fmtClock(t.breakSec) + ' break';
+}
 const timerScreen = st => (st.plan ? 'plantimer' : st.mode === 'pomo' ? 'pomodoro' : 'stopwatch');
 function renderTimerScreen(p, mode) {
   const st = S.device.timer, pomo = mode === 'pomo';
-  const head = '<button class="back" data-more="menu">← Back</button><h3>' + (pomo ? '🍅 Pomodoro' : '⏱️ Stopwatch') + '</h3>';
+  const head = '<button class="back" data-tback="1">← Back</button><h3>' + (pomo ? '🍅 Pomodoro' : '⏱️ Stopwatch') + '</h3>'; // MR-19: Back returns where the timer screen was opened from
   const smode = st ? (st.plan ? 'plan' : st.mode) : null;
-  if (mode === 'plan') { if (st && st.plan) return renderPlanTimer(p, st, '<button class="back" data-more="menu">← Back</button><h3>📋 Plan timer</h3>'); S.more = 'menu'; return renderMore(); }
+  if (mode === 'plan') { if (st && st.plan) return renderPlanTimer(p, st, '<button class="back" data-tback="1">← Back</button>'); S.more = 'menu'; S.tab = 'plan'; return render(); } // MR-23: a plan timer that ended some other way (another window) also lands on the Plan tab // MR-19: no "Plan timer" heading
   if (st && smode !== mode) { p.innerHTML = head + '<div class="fcard"><p>Stop timer first.</p><button class="pri wide" data-more="' + timerScreen(st) + '">Open the running timer</button></div>'; return; } // TMR-1
   if (st) { // TMR-6 / TMR-12: the running display
     const ph = st.pomo ? C.timerPhase(st, Date.now()) : null, work = !ph || ph.phase === 'work';
     p.innerHTML = head + '<div class="fcard trun">' +
       (ph ? '<div class="tphase">' + (work ? '🍅 Work' : '☕ Break') + '</div>' : '') +
       '<div class="tclock" id="t_clock">' + timerClock(st) + '</div>' +
+      (ph ? '<div class="hint ttot" id="t_tot">' + pomoTotalsText(st) + '</div>' : '') +
       (ph && ph.ended ? '<button class="pri wide" data-sw="next">' + (work ? '☕ Break time! Tap to start' : '🍅 Back to work! Tap to start') + '</button>' : '') +
       (st.rate && work ? '<div class="tpts" id="t_pts">' + timerPtsText(st) + '</div>' : '') +
-      '<div class="twork">Working on: <b>' + esc(timerName(st)) + '</b></div>' + (st.paused ? '<div class="hint tpaused">Paused</div>' : '') +
+      '<div class="twork">Working on: <b>' + esc(timerName(st)) + '</b></div>' + '<div class="hint tpaused"' + (st.paused ? '' : ' style="visibility:hidden"') + '>Paused</div>' +
       '<div class="btns"><button class="sec" data-sw="' + (st.paused ? 'resume">▶ Resume' : 'pause">⏸ Pause') + '</button>' +
       (ph && !ph.ended ? '<button class="sec" data-sw="skip">' + (work ? '⏭ Skip to Break' : '⏭ Skip Break') + '</button>' : '') + // TMR-13
       '<button class="pri" data-sw="stop">⏹ Stop</button></div></div>';
@@ -626,8 +639,24 @@ function timerAction(k) {
   if (!st) return;
   if (k === 'pause') { timerSave(C.timerPause(st, now)); return render(); }
   if (k === 'resume') { timerSave(C.timerResume(st, now)); return render(); }
-  if (k === 'skip') return nextPhase(null); // TMR-13: the next phase at its normal length
-  if (k === 'next') { const o = pomoAuto() && C.overrunOffer(st, now); return nextPhase(o ? o.minutes : null); }
+  if (k === 'skip') { // TMR-13 + Isabella's rule: skipping early shortens the next phase in proportion (asked, or automatic with the setting)
+    const o = C.shortenOffer(st, now);
+    if (!o) return nextPhase(null);
+    if (pomoAuto()) return nextPhase(o.minutes);
+    timerSave(C.timerPause(st, now)); render(); // the clock waits while she chooses
+    const nx = st.pomo.phase === 'work' ? 'break' : 'work time', cap = nx === 'break' ? 'break' : 'work';
+    openSheet('<h3>Skip to the ' + nx + '?</h3><p class="tsum">You did ' + C.fmtLong(C.timerPhase(st, now).sec) + ' of ' + C.fmtLong(Math.round(st.pomo.len * 60)) + '.</p>' +
+      '<button class="pri wide" data-sk="short">Shorter ' + cap + ' (' + C.fmtClock(o.sec) + ')</button><button class="sec wide" data-sk="full">Full ' + cap + ' (' + C.fmtClock(o.normal * 60) + ')</button>' +
+      '<div class="btns"><button class="sec" data-sk="cancel">Cancel</button></div>');
+    $('sheet').onclick = e => {
+      const b = e.target.closest('[data-sk]'); if (!b) return;
+      closeSheet(); const c = b.dataset.sk;
+      if (c === 'cancel') { if (syncTimer()) return timerChangedElsewhere(); timerSave(C.timerResume(S.device.timer, Date.now())); return render(); }
+      nextPhase(c === 'short' ? o.minutes : null);
+    };
+    return;
+  }
+  if (k === 'next') { const o = C.overrunOffer(st, now); if (o && !pomoAuto()) return openPhaseSheet(); return nextPhase(o ? o.minutes : null); } // "Tap to start" offers the longer phase too
   if (k === 'stop') { timerSave(C.timerPause(st, now)); render(); return st.plan ? finishTimer({}) : openStopQuestions(); } // a plan session's tasks were finished with Done
 }
 function openPhaseSheet() { // TMR-14 / TMR-15 / TMR-16: the end of a phase, with the overtime counter and the overrun offer
@@ -635,7 +664,7 @@ function openPhaseSheet() { // TMR-14 / TMR-15 / TMR-16: the end of a phase, wit
   S.phaseAsked = st.pomo.phaseStart;
   const work = st.pomo.phase === 'work';
   if (work) celebrate();
-  openSheet('<h3>' + (work ? 'Time for a break! ' + plural(st.pomo.len, 'minute') + ' of work done.' : 'Break\'s over! Ready to get back to work?') + '</h3>' +
+  openSheet('<h3>' + (work ? 'Time for a break! ' + C.fmtLong(Math.round(st.pomo.len * 60)) + ' of work done.' : 'Break\'s over! Ready to get back to work?') + '</h3>' +
     '<div class="tover" id="ph_over"></div>' + (work && st.rate ? '<div class="tpts" id="ph_pts"></div>' : '') + '<div id="ph_offer"></div>' +
     '<div class="btns"><button class="pri" data-ph="go">' + (work ? 'Start break' : 'Let\'s go!') + '</button></div>');
   phaseSheetTick();
@@ -650,11 +679,11 @@ function phaseSheetTick() { // the overtime counter keeps counting until she sta
   const now = Date.now(), ph = C.timerPhase(st, now), work = ph.phase === 'work', o = C.overrunOffer(st, now);
   ov.textContent = '+' + C.fmtClock(ph.over);
   const pp = $('ph_pts'); if (pp) { const n = Math.floor(ph.over / 60 * st.rate.amount / st.rate.per + 1e-9); pp.textContent = n ? '+' + n + ' pts overtime' : ''; }
-  const key = o ? o.minutes + '|' + pomoAuto() : '', box = $('ph_offer');
+  const key = o ? o.sec + '|' + pomoAuto() : '', box = $('ph_offer');
   if (box.dataset.key === key) return;
   box.dataset.key = key;
-  box.innerHTML = !o ? '' : pomoAuto() ? '<div class="hint">The next ' + (work ? 'break' : 'work time') + ' is ' + o.minutes + ' minutes (always extend is on).</div>'
-    : '<button class="sec wide" data-ph="long">Make the ' + (work ? 'break' : 'work time') + ' ' + o.minutes + ' minutes (instead of ' + o.normal + ')</button>';
+  box.innerHTML = !o ? '' : pomoAuto() ? '<div class="hint">The next ' + (work ? 'break' : 'work time') + ' is ' + C.fmtLong(o.sec) + ' (adjusted automatically).</div>'
+    : '<button class="sec wide" data-ph="long">Make the ' + (work ? 'break' : 'work time') + ' ' + C.fmtLong(o.sec) + ' (instead of ' + C.fmtLong(o.normal * 60) + ')</button>';
 }
 function openStopQuestions() { // TMR-7, TMR-8, TMR-17: a count, and "Mark … as complete?" (never for evergreen tasks)
   const st = S.device.timer, t = st.taskId && C.live(S.db.tasks[st.taskId]) ? S.db.tasks[st.taskId] : null;
@@ -694,10 +723,12 @@ function finishTimer(o) { // TMR-10, TMR-17, TMR-19: save first, then clear the 
 }
 function renderTimerBar() { // TBAR-1..3: on every screen while a timer runs
   const st = S.device.timer;
-  document.body.classList.toggle('has-timer', !!st);
+  const own = !!st && S.tab === 'more' && S.more === timerScreen(st); // MR-11: not on the timer's own page, which has the same buttons
+  document.body.classList.toggle('has-timer', !!st && !own);
   let bar = $('tbar');
   if (!st) { if (bar) bar.remove(); return; }
   if (!bar) { bar = document.createElement('div'); bar.id = 'tbar'; document.body.appendChild(bar); }
+  bar.hidden = own;
   const icon = st.plan && (!st.pomo || st.pomo.phase === 'work') ? '📋' : !st.pomo ? '⏱️' : st.pomo.phase === 'work' ? '🍅' : '☕';
   bar.innerHTML = '<span class="tb-name">' + icon + ' ' + esc(timerName(st)) + (st.paused ? ' · paused' : '') + '</span><span class="tb-time" id="tb_time">' + timerClock(st) + '</span>' +
     '<button data-sw="' + (st.paused ? 'resume" aria-label="Resume">▶' : 'pause" aria-label="Pause">⏸') + '</button><button data-sw="stop" aria-label="Finish">⏹</button>';
@@ -714,35 +745,47 @@ function timerTickUI() { // once a second: only the numbers change, unless a Pom
   if (st.plan) { // the current task's own clock and its goal line; Done appears once a time goal is reached (PTMR-4)
     const pc = $('ptm_cur'), now = Date.now(); if (pc) pc.textContent = C.fmtClock(C.planItem(st, st.plan.cur, now).sec);
     const pm = $('ptm_meta'); if (pm) pm.textContent = planCurMeta(st, now);
-    if (S.tab === 'more' && S.more === 'plantimer' && st.plan.cur && planDoneShown(st, now) !== S.ptDone) render();
   }
   const txt = timerClock(st);
   ['t_clock', 'tb_time'].forEach(id => { const el = $(id); if (el && el.textContent !== txt) el.textContent = txt; });
   const pt = $('t_pts'); if (pt) pt.textContent = timerPtsText(st);
+  const tt = $('t_tot'); if (tt) { const s = pomoTotalsText(st); if (tt.textContent !== s) tt.textContent = s; }
 }
 
 // ---------------------------------------------------------------- timers (slice 3, step 3.4): the plan timer screen (PTMR-1..11)
 const fmtShort = sec => { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h ? h + 'h ' + m + 'm' : m ? m + 'm' : sec + 's'; };
-function planTimerModes() { return S.device.planTimer || {}; }
-function startPlanTimer(listId) { // PTMR-1: ▶ asks "Stopwatch or Pomodoro?" once per plan, then remembers
+function startPlanTimer(listId) { // PTMR-1 / MR-16: ▶ asks "Stopwatch or Pomodoro?" every time; nothing is remembered
   if (syncTimer()) return timerChangedElsewhere(true);
   if (S.device.timer) return toast('Stop timer first'); // TMR-1
-  const mode = planTimerModes()[listId];
-  if (mode) return beginPlanTimer(listId, mode);
-  openPlanTimerMode(listId, true);
-}
-function openPlanTimerMode(listId, start) { // also from the ⋯ menu, to change the remembered choice
-  const lens = S.device.pomoLens || { work: 25, brk: 5 }, cur = planTimerModes()[listId];
   openSheet('<h3>Stopwatch or Pomodoro?</h3>' +
-    '<button class="' + (cur === 'stopwatch' ? 'pri' : 'sec') + ' wide" data-pq="stopwatch">⏱️ Stopwatch</button>' +
-    '<button class="' + (cur === 'pomo' ? 'pri' : 'sec') + ' wide" data-pq="pomo">🍅 Pomodoro (' + lens.work + ' / ' + lens.brk + ' min)</button>' +
+    '<button class="sec wide" data-pq="stopwatch">⏱️ Stopwatch</button>' +
+    '<button class="sec wide" data-pq="pomo">🍅 Pomodoro</button>' +
     '<div class="btns"><button class="sec" data-pq="">Cancel</button></div>');
   $('sheet').onclick = e => {
     const b = e.target.closest('[data-pq]'); if (!b) return;
     closeSheet(); const k = b.dataset.pq; if (!k) return;
-    S.device.planTimer = Object.assign({}, planTimerModes(), { [listId]: k }); saveDevice();
-    if (start) beginPlanTimer(listId, k); else toast('▶ This plan now runs in a ' + (k === 'pomo' ? 'Pomodoro' : 'Stopwatch'));
+    if (k === 'pomo') return openPlanPomoLens(listId);
+    beginPlanTimer(listId, k);
   };
+}
+function openPlanPomoLens(listId) { // MR-22: the work / break lengths every time, filled in with the last ones used (same boxes as the Pomodoro screen)
+  const lens = S.device.pomoLens || { work: 25, brk: 5 };
+  openSheet('<h3>🍅 Pomodoro</h3><div class="inl"><label>Work</label><input id="pq_w" type="number" min="1" inputmode="numeric" value="' + esc(lens.work) + '"><span>min</span>' +
+    '<label>Break</label><input id="pq_b" type="number" min="1" inputmode="numeric" value="' + esc(lens.brk) + '"><span>min</span></div>' +
+    '<div class="problems" id="pq_prob"></div><div class="btns"><button class="sec" data-pl="cancel">Cancel</button><button class="pri" data-pl="start">▶ Start</button></div>');
+  $('sheet').onclick = e => {
+    const b = e.target.closest('[data-pl]'); if (!b) return;
+    if (b.dataset.pl === 'cancel') return closeSheet();
+    const w = +$('pq_w').value, br = +$('pq_b').value;
+    if (!(w >= 1 && br >= 1)) { $('pq_prob').textContent = 'Work and break need at least 1 minute'; return; }
+    S.device.pomoLens = { work: Math.round(w), brk: Math.round(br) }; saveDevice();
+    closeSheet(); beginPlanTimer(listId, 'pomo');
+  };
+}
+function backToPlan(st) { // MR-23: when a plan timer ends (last Done, Stop), back to the Plan tab on the same plan, scrolled where it was
+  const lid = st.plan.listId, y = S.planScroll && S.planScroll[lid] || 0;
+  S.tab = 'plan'; S.ptab = lid === 'today' || C.live(S.db.plans[lid]) ? lid : 'today'; S.more = 'menu'; S.timerFrom = null;
+  render(); window.scrollTo(0, y);
 }
 function beginPlanTimer(listId, mode) {
   if (syncTimer() || S.device.timer) return timerChangedElsewhere(true);
@@ -750,6 +793,8 @@ function beginPlanTimer(listId, mode) {
   if (S.viewDay !== today()) { S.viewDay = today(); S.device.view = { day: S.viewDay, lastSeen: Date.now() }; saveDevice(); } // review SF6: switch to today first
   const st = C.planTimerStart(S.db, listId, today(), { mode, work: lens.work, brk: lens.brk }, Date.now());
   if (!st) return toast('Nothing left to do in this plan');
+  S.timerFrom = { tab: S.tab, more: S.more }; // MR-19: normally the Plan tab
+  S.planScroll = Object.assign({}, S.planScroll, { [listId]: window.scrollY }); // MR-23
   timerSave(st); S.phaseAsked = null; S.tab = 'more'; S.more = 'plantimer'; render();
 }
 function planCurMeta(st, now) { // PTMR-3: points so far and the goal, e.g. "🎯 12/30 min today ✓"
@@ -757,17 +802,22 @@ function planCurMeta(st, now) { // PTMR-3: points so far and the goal, e.g. "�
   const it = C.planItem(st, t.id, now), parts = [], p = t.points || {};
   if (p.mode === 'rate') parts.push('+' + C.planItemPoints(t, it) + ' pts');
   if (p.mode === 'fixed' && p.fixed > 0) parts.push('+' + p.fixed + ' pts when done');
-  const g = C.goalProgress(S.db, t, today(), new Date(), today());
-  if (g) {
-    const cur = g.current, unit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times';
-    parts.push('🎯 ' + cur + '/' + g.target + ' ' + unit + ' ' + g.label.toLowerCase() + (cur >= g.target ? ' ✓' : ''));
+  const unit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times', pr = planGoalRow(st, t.id, now);
+  if (pr) parts.push('🎯 ' + pr.current + '/' + pr.goal.target + ' ' + unit + ' in this plan' + (pr.current >= pr.goal.target ? ' ✓' : '')); // MR-20: the plan goal wins
+  else {
+    const g = C.goalProgress(S.db, t, today(), new Date(), today());
+    if (g) parts.push('🎯 ' + g.current + '/' + g.target + ' ' + unit + ' ' + g.label.toLowerCase() + (g.current >= g.target ? ' ✓' : ''));
   }
   return parts.join(' · ');
 }
-function planDoneShown(st, now) { // PTMR-4: a time task with a goal shows only Skip until its goal time is reached
-  const t = S.db.tasks[st.plan.cur]; if (!t) return false;
-  const g = t.log === 'time' ? C.goalProgress(S.db, t, today(), new Date(), today()) : null;
-  return !g || g.current >= g.target; // MN-2: g already holds the live minutes
+function planGoalRow(st, taskId, now) { // MR-20: the plan row (or today's row) with its own goal, its progress counting this session live
+  C.setLive(C.liveFromTimer(S.db, st, now));
+  const v = st.plan.listId === 'today' ? C.todayView(S.db, today()) : C.planView(S.db, st.plan.listId, today());
+  const r = v && v.rows.concat(v.also || []).find(x => x.taskId === taskId);
+  return r && r.goal ? r : null;
+}
+function planDoneShown(st) { // MR-18 (replaces PTMR-4's wait): Done is always there; it finishes the task even below its goal
+  return !!S.db.tasks[st.plan.cur];
 }
 function planItemLine(t, it) { // PTMR-6: time, count, points and ✓ for a row of the on-deck list
   const parts = [];
@@ -781,8 +831,13 @@ function renderPlanTimer(p, st, head) {
   let h = head + '<div class="fcard trun"><div class="twork">📋 <b>' + esc(P.name) + '</b></div>' +
     (ph ? '<div class="tphase">' + (work ? '🍅 Work' : '☕ Break') + '</div>' : '') +
     '<div class="tclock" id="t_clock">' + timerClock(st) + '</div>' +
+    (ph ? '<div class="hint ttot" id="t_tot">' + pomoTotalsText(st) + '</div>' : '') + // MR-12 on the plan timer too
     (ph && ph.ended ? '<button class="pri wide" data-sw="next">' + (work ? '☕ Break time! Tap to start' : '🍅 Back to work! Tap to start') + '</button>' : '') +
-    (st.paused ? '<div class="hint tpaused">Paused</div>' : '');
+    '<div class="hint tpaused"' + (st.paused ? '' : ' style="visibility:hidden"') + '>Paused</div>' +
+    // MR-15: Pause / Stop right under the clock, as in the old app, so Stop is never below a long On deck list
+    '<div class="btns ptctl"><button class="sec" data-sw="' + (st.paused ? 'resume">▶ Resume' : 'pause">⏸ Pause') + '</button>' +
+    (ph && !ph.ended ? '<button class="sec" data-sw="skip">' + (work ? '⏭ Skip to Break' : '⏭ Skip Break') + '</button>' : '') +
+    '<button class="pri" data-sw="stop">⏹ Stop</button></div>';
   if (cur) {
     const it = C.planItem(st, cur.id, now), done = planDoneShown(st, now);
     h += '<div class="ptcur"><div class="pt-name"><span class="dot cat-' + cur.category + '"></span>' + esc(cur.name) + '</div>' +
@@ -790,20 +845,18 @@ function renderPlanTimer(p, st, head) {
       '<div class="btns">' + (done ? '<button class="pri" data-pt="done">✅ Done</button>' : '') + (P.queue.length > 1 ? '<button class="sec" data-pt="skip">⏭ Skip</button>' : '') + '</div></div>';
     S.ptDone = done;
   }
-  const deck = P.queue.slice(1), fin = P.order.filter(id => P.items[id] && P.items[id].done);
+  const deck = P.queue.slice(1), fin = P.order.filter(id => P.items[id] && P.items[id].done && !P.queue.includes(id)); // MR-20: a task back On deck is not listed as finished
   if (deck.length || fin.length) {
     h += '<h4 class="also">On deck</h4>' + deck.map((id, i) => {
       const t = S.db.tasks[id]; if (!t || !C.live(t)) return ''; // MN-12: a deleted task drops out; the others keep their own numbers
-      return '<div class="drow"><div><b>' + esc(t.name) + '</b><span>' + esc(planItemLine(t, C.planItem(st, id, now))) + '</span></div>' +
+      return '<div class="drow pdeck"><span class="shandle" data-pdrag="' + esc(id) + '" aria-label="Drag to reorder">⋮⋮</span><div class="pdname"><b>' + esc(t.name) + '</b><span>' + esc(planItemLine(t, C.planItem(st, id, now))) + '</span></div>' +
         '<button class="opt" data-pt="up" data-id="' + esc(id) + '" aria-label="Move ' + esc(t.name) + ' up">↑' + (i === 0 ? ' Now' : '') + '</button></div>';
     }).join('') + fin.map(id => {
       const t = S.db.tasks[id]; if (!t || !C.live(t)) return '';
       return '<div class="drow ptfin"><div><b>✓ ' + esc(t.name) + '</b><span>' + esc(planItemLine(t, P.items[id])) + '</span></div></div>';
     }).join('');
   }
-  h += '<div class="btns"><button class="sec" data-sw="' + (st.paused ? 'resume">▶ Resume' : 'pause">⏸ Pause') + '</button>' +
-    (ph && !ph.ended ? '<button class="sec" data-sw="skip">' + (work ? '⏭ Skip to Break' : '⏭ Skip Break') + '</button>' : '') +
-    '<button class="pri" data-sw="stop">⏹ Stop</button></div></div>';
+  h += '</div>';
   p.innerHTML = h;
   S.timerEnded = !!(ph && ph.ended);
 }
@@ -814,7 +867,13 @@ function planTimerAction(k, id) {
   if (k === 'up') { timerSave(C.planTimerUp(st, id, now)); return render(); } // PTMR-6
   if (k !== 'done') return;
   const t = S.db.tasks[st.plan.cur];
-  const doneWith = n => { if (syncTimer()) return timerChangedElsewhere(); const s2 = C.planTimerDone(S.device.timer, Date.now(), n); celebrate(); timerSave(s2); if (!s2.plan.cur) return finishTimer({}); render(); }; // PTMR-8
+  const doneWith = n => { // PTMR-8; MR-20: a "times" plan goal not met yet (1/3) counts this one and keeps it the current task (MR-24)
+    if (syncTimer()) return timerChangedElsewhere();
+    const st2 = S.device.timer, now2 = Date.now(), pr = t && t.log === 'done' ? planGoalRow(st2, t.id, now2) : null;
+    const g = t && t.log === 'done' && !pr ? C.goalProgress(S.db, t, today(), new Date(now2), today()) : null; // MR-21: else the task's own goal (3 times a day)
+    const again = pr ? pr.current + 1 < pr.goal.target : !!g && g.current + 1 < g.target;
+    const s2 = C.planTimerDone(st2, now2, n, again); celebrate(); timerSave(s2); if (!s2.plan.cur) return finishTimer({}); render();
+  };
   if (!t || t.log !== 'count') return doneWith(0);
   openSheet('<h3>How many ' + esc(t.unit || 'units') + ' did you complete on ' + esc(t.name) + '?</h3><input id="ptm_n" type="number" min="1" inputmode="numeric">' + // PTMR-5: a number is required
     '<div class="problems" id="ptm_prob"></div><div class="btns"><button class="sec" data-pn="cancel">Cancel</button><button class="pri" data-pn="save">Done</button></div>');
@@ -833,7 +892,7 @@ function finishPlanTimer(st) { // PTMR-9, PTMR-10: one History entry with the ta
   S.savingTimer = false;
   if (!out) return; // review SF2: the save failed, so the timer is kept
   const r = out.result;
-  timerSave(null); S.phaseAsked = null; render();
+  timerSave(null); S.phaseAsked = null; backToPlan(st);
   if (!r.ok) { toast('Not saved: under a minute'); openSheet('<h3>Too short to save</h3><p class="tsum">Sessions under 1 minute aren\'t saved.</p><div class="btns"><button class="pri" data-ts="ok">OK</button></div>'); }
   else {
     toast('📋 Session saved', { undo: () => doUndo(out.tx) });
@@ -887,10 +946,9 @@ function renderTasksBody() {
 function groupHtml(g) {
   const open = !S.device.collapsed[g.key];
   return '<div class="group" data-grp="' + esc(g.key) + '" data-gname="' + esc(g.name) + '" data-type="' + g.type + '" style="--gcol:var(--grp-' + g.colorIndex + ')">' +
-    '<div class="gh" data-gh="' + esc(g.key) + '"><span class="ar">' + (open ? '▼' : '▶') + '</span>📁 ' + esc(g.name) + ' <span class="cnt">· ' + g.left + ' left</span>' +
-    '<span class="gbtns"><button data-gskip="' + esc(g.key) + '" title="Skip today for every task">' + (g.allSkipped ? '↩️ Skip' : '⏭️ Skip') + '</button><button data-ghide="' + esc(g.key) + '" title="Not today for every task">' + (g.allHidden ? '↩️ Not today' : '🚫 Not today') + '</button></span>' +
-    '</div>' +
-    (open ? g.members.map(x => card(x.task, x.state)).join('') : '') + '</div>';
+    '<div class="gh" data-gh="' + esc(g.key) + '"><span class="gname"><span class="ar">' + (open ? '▼' : '▶') + '</span>📁 ' + esc(g.name) + '</span><span class="cnt">' + g.left + ' left</span></div>' +
+    (open ? g.members.map(x => card(x.task, x.state)).join('') : '') +
+    (open ? '<div class="gbar gbtns">' + '<button data-gskip="' + esc(g.key) + '" title="Skip today for every task">' + (g.allSkipped ? '↩️ Skip' : '⏭️ Skip') + '</button><button data-ghide="' + esc(g.key) + '" title="Not today for every task">' + (g.allHidden ? '↩️ Not today' : '🚫 Not today') + '</button>' + '</div>' : '') + '</div>'; // the group buttons sit under its tasks, as in the old app
 }
 function restingHtml(r, key) {
   const open = !!S.expanded[key] || !!S.q.trim();
@@ -907,9 +965,17 @@ function restWhy(t, s) {
   if (t.type === 'daily') return '↻ 1d';
   return '💤 resting';
 }
-function restCard(t, s) {
+function restBack(t, s) { // MR-32: the old app's right-hand marker: "⏭️ skipped", "🚫 not today", else "↻ 3d" ("↻ 1d" for tomorrow)
+  if (s.skipped) return '⏭️ skipped';
+  if (s.hidden) return '🚫 not today';
+  const dayN = d => Math.round((new Date(d + 'T12:00') - new Date(S.viewDay + 'T12:00')) / 864e5);
+  const n = s.sleeping ? dayN(t.sleepUntil) : t.type === 'daily' ? 1 : t.type === 'recurring' ? s.dueIn : null;
+  return n == null || !(n > 0) ? restWhy(t, s) : '↻ ' + n + 'd';
+}
+function restCard(t, s) { // MR-32: one line like the old app: name (cut with …) and 🔥N on the left, the ↻ marker on the right, never cut
   const st = C.streak(S.db, t, S.viewDay);
-  return '<div class="sw rest" data-id="' + esc(t.id) + '" data-resting="1"><div class="card resting tint-' + t.category + '"><span class="dot cat-' + t.category + '"></span><div class="body"><div class="nm">' + esc(t.name) + (t.pinned ? ' 📌' : '') + '</div><div class="sub">' + (st ? '<span>🔥' + st + '</span><span>·</span>' : '') + '<span>' + esc(restWhy(t, s)) + '</span></div></div></div></div>';
+  return '<div class="sw rest" data-id="' + esc(t.id) + '" data-resting="1"><div class="card resting one tint-' + t.category + '"><span class="dot cat-' + t.category + '"></span>' +
+    '<div class="body rline"><span class="nm rnm">' + esc(t.name) + (t.pinned ? ' 📌' : '') + '</span>' + (st ? '<span class="rstreak">🔥' + st + '</span>' : '') + '<span class="rback">' + esc(restBack(t, s)) + '</span></div></div></div>';
 }
 function pointsText(t) {
   const p = t.points || {};
@@ -961,7 +1027,7 @@ function card(t, s, o) {
     if (open) steps += checklistHtml(t, 'card');
   }
   return '<div class="sw" data-id="' + esc(t.id) + '"' + (o.noSwipe ? ' data-noswipe="1"' : '') + (o.pinned ? ' data-pinned="1"' : '') + '>' +
-    '<div class="lay plan">📋 Add to plan</div><div class="lay pin">📌 ' + (t.pinned ? 'Unpin' : 'Pin') + '</div>' +
+    '<div class="lay plan">📋 Plan</div><div class="lay pin">📌 ' + (t.pinned ? 'Unpin' : 'Pin') + '</div>' +
     '<div class="card tint-' + t.category + (resting ? ' resting' : '') + '">' +
     (t.archived || resting ? '<span class="ck ck-none"></span>' : '<button class="ck" data-ck="' + esc(t.id) + '" aria-label="Done">✓</button>') +
     '<div class="body"><div class="nm">' + esc(t.name) + (t.pinned ? '<span>📌</span>' : '') + '</div>' +
@@ -1022,16 +1088,16 @@ function finishRename(rn) {
 }
 // ⋮⋮ reorder inside a checklist
 let SD = null;
-function stepDragStart(e, key) {
+function stepDragStart(e, key, deck) { // deck: an On deck row of the running plan timer (MR-17), same ⋮⋮ handle
   e.preventDefault();
-  const row = e.target.closest('.srow'), list = row.parentNode;
-  SD = { key, row, list };
+  const sel = deck ? '.pdeck' : '.srow', row = e.target.closest(sel), list = row.parentNode;
+  SD = { key, row, list, sel, deck: !!deck };
   row.classList.add('lifted');
   try { row.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
 }
 function stepDragMove(e) {
   if (!SD) return;
-  [...SD.list.querySelectorAll('.srow')].forEach(r => {
+  [...SD.list.querySelectorAll(SD.sel)].forEach(r => {
     const b = r.getBoundingClientRect();
     r.classList.toggle('drop-before', r !== SD.row && e.clientY >= b.top && e.clientY < b.top + b.height / 2);
     r.classList.toggle('drop-after', r !== SD.row && e.clientY >= b.top + b.height / 2 && e.clientY < b.bottom);
@@ -1040,8 +1106,12 @@ function stepDragMove(e) {
 function stepDragEnd(e) {
   if (!SD) return;
   const cur = SD; SD = null;
-  const others = [...cur.list.querySelectorAll('.srow')].filter(r => r !== cur.row);
+  const others = [...cur.list.querySelectorAll(cur.sel)].filter(r => r !== cur.row);
   const to = others.filter(r => { const b = r.getBoundingClientRect(); return b.top + b.height / 2 < e.clientY; }).length;
+  if (cur.deck) { // the current task keeps timing; only the order of what's next changes
+    if (syncTimer()) return timerChangedElsewhere();
+    const st = S.device.timer; if (st && st.plan) timerSave(C.planTimerMove(st, cur.key, to + 1)); return render();
+  }
   const [tid, sid] = cur.key.split('|');
   const from = S.db.tasks[tid].steps.findIndex(s => s.id === sid);
   if (to !== from) stepAct('step-move', () => C.moveStep(S.db, tid, sid, to, new Date()), null);
@@ -1263,10 +1333,11 @@ function formHtml(st, mode) {
   if (st.ptsMode === 'rate') h += '<div class="inl"><input name="amount" type="number" min="0" placeholder="5" value="' + esc(st.amount) + '"> pts per <input name="per" type="number" min="1" placeholder="' + (st.log === 'time' ? 15 : 10) + '" value="' + esc(st.per) + '"> ' + esc(unit) + '</div>';
   {
     h += '<div class="hint" data-prev="1">' + esc(pointsPreview(st)) + '</div>';
-    h += '<button type="button" class="link" data-f="calc">🧮 ' + (st.calcOpen ? 'Hide calculator' : 'Suggest points') + '</button>';
+    h += '<button type="button" class="link" data-f="calc">💡 ' + (st.calcOpen ? 'Hide calculator' : 'Suggest points') + '</button>';
     if (st.calcOpen) h += '<div class="calc"><div class="inl"><input name="c_min" type="number" min="0" placeholder="minutes" value="30"> min</div>' +
-      '<label>Annoyance</label><select name="c_ann">' + ['Breeze', 'Mild', 'Meh', 'Hard', 'Agonizing'].map((l, i) => '<option value="' + (i + 1) + '"' + (i === 2 ? ' selected' : '') + '>' + (i + 1) + ' ' + l + '</option>').join('') + '</select>' +
-      '<label>Importance</label><select name="c_imp">' + ['Nice-to-have', 'Useful', 'Important', 'Very important', 'Critical'].map((l, i) => '<option value="' + (i + 1) + '"' + (i === 2 ? ' selected' : '') + '>' + (i + 1) + ' ' + l + '</option>').join('') + '</select>' +
+      // MR-26: the old app's labels and order exactly ("3 – Moderate"), 3 selected by default
+      '<label>Annoyance</label><select name="c_ann">' + ['Breeze', 'Mild', 'Moderate', 'Draining', 'Agonizing'].map((l, i) => '<option value="' + (i + 1) + '"' + (i === 2 ? ' selected' : '') + '>' + (i + 1) + ' – ' + l + '</option>').join('') + '</select>' +
+      '<label>Importance</label><select name="c_imp">' + ['Nice-to-have', 'Helpful', 'Important', 'Urgent', 'Critical'].map((l, i) => '<option value="' + (i + 1) + '"' + (i === 2 ? ' selected' : '') + '>' + (i + 1) + ' – ' + l + '</option>').join('') + '</select>' +
       '<div class="inl"><span class="hint" data-sugg="1"></span><button type="button" class="opt" data-f="usecalc">Use it</button></div></div>';
   }
   // ADV-1: both panes are always in the page and a tab switch only shows/hides them, so nothing typed is lost
@@ -1553,7 +1624,7 @@ function renderSettings(p) {
   const rh = S.db.settings.resetHour, hours = []; for (let i = 0; i <= 11; i++) hours.push(i);
   const lbl = i => (i === 0 ? '12am (midnight)' : i + 'am');
   let h = '<button class="back" data-more="menu">← Back</button><h3>Settings</h3>' +
-    '<div class="fcard"><b>Timers</b><label class="chk"><input type="checkbox" id="s_pauto"' + (S.db.settings.pomoAutoExtend ? ' checked' : '') + '> Pomodoro: always extend automatically</label></div>' + // SET-9
+    '<div class="fcard"><b>Timers</b><label class="chk"><input type="checkbox" id="s_pauto"' + (S.db.settings.pomoAutoExtend ? ' checked' : '') + '> Always adjust the next phase automatically</label><div class="hint">Pomodoro: running over lengthens the next phase, skipping early shortens it, without asking.</div></div>' + // SET-9
     '<div class="fcard"><b>Day</b><label>A new day starts at</label><select id="s_reset">' + hours.map(i => '<option value="' + i + '"' + (i === rh ? ' selected' : '') + '>' + lbl(i) + '</option>').join('') + '</select>' +'</div>' +
     '<div class="fcard"><b>Data</b><label>Import a backup from the old app</label><input type="file" id="s_file" accept=".json,application/json">' +'<div id="s_prev"></div></div>' +
     '<div class="fcard"><b>Backups</b>' +
@@ -1682,6 +1753,8 @@ function onPointerDown(e) {
   if (chipEl) { chipDown(chipEl); return; }
   const sd = e.target.closest('[data-sdrag]');
   if (sd) { stepDragStart(e, sd.dataset.sdrag); return; }
+  const pd = e.target.closest('[data-pdrag]');
+  if (pd) { stepDragStart(e, pd.dataset.pdrag, true); return; }
   if (e.target.closest('.steplist, .inlog')) return; // the checklist and the log form never start a card gesture
   const prw0 = e.target.closest('#planlist .prow');
   if (prw0) { if (e.button === 0 && !e.target.closest('button,input,select,a,label')) planDown(e, prw0); return; } // PLD-1
@@ -1740,10 +1813,10 @@ function onPointerMove(e) {
   }
   if (G.g.mode !== 'pending') clearTimeout(G.timer);
   if (G.g.mode === 'swipe' && !G.sw.dataset.noswipe && !G.sw.dataset.resting) {
-    const dx = G.g.dx;
+    const dx = Math.max(-80, Math.min(80, G.g.dx)); // MR-33 (old app): the card moves at most 80 px, showing a strip; past 50 px on release the action runs and it snaps back
     G.cardEl.style.transition = 'none'; G.cardEl.style.transform = 'translateX(' + dx + 'px)';
-    G.sw.querySelector('.lay.plan').style.opacity = dx > 0 ? Math.min(1, dx / 70) : 0;
-    G.sw.querySelector('.lay.pin').style.opacity = dx < 0 ? Math.min(1, -dx / 70) : 0;
+    G.sw.querySelector('.lay.plan').style.opacity = dx > 0 ? Math.min(1, dx / 40) : 0;
+    G.sw.querySelector('.lay.pin').style.opacity = dx < 0 ? Math.min(1, -dx / 40) : 0;
   }
 }
 // While a card is lifted, stop the page from scrolling under the finger (the card allows vertical panning otherwise).
@@ -1841,7 +1914,8 @@ function onClick(e) {
   const swb = t.closest('[data-sw]'); if (swb) return timerAction(swb.dataset.sw);
   const ptb = t.closest('[data-pt]'); if (ptb) return planTimerAction(ptb.dataset.pt, ptb.dataset.id);
   if (t.closest('[data-prun]')) return startPlanTimer(S.ptab); // PTMR-1 (PLD-4 ends: ▶ is shown now)
-  if (t.closest('#tbar')) { S.tab = 'more'; S.more = timerScreen(S.device.timer); return render(); } // TBAR-3
+  if (t.closest('#tbar')) { S.timerFrom = { tab: S.tab, more: S.more }; S.tab = 'more'; S.more = timerScreen(S.device.timer); return render(); } // TBAR-3
+  if (t.closest('[data-tback]')) { const f = S.timerFrom || { tab: 'more', more: 'menu' }; S.timerFrom = null; S.tab = f.tab; S.more = f.tab === 'more' && f.more && !/^(stopwatch|pomodoro|plantimer)$/.test(f.more) ? f.more : 'menu'; return render(); } // MR-19: More reopens on its menu later
   const prw = t.closest('#planlist .prow');
   if (prw && !t.closest('.inlog') && Date.now() - dragJustEnded < AFTER_DROP_MS) return;
   if (prw && !t.closest('.inlog')) { // Plan rows: ✓ ticks (PLAN-24) or, when already done, asks (PLAN-25); the rest of the row opens its popup
@@ -1860,7 +1934,7 @@ function onClick(e) {
   const gh = t.closest('[data-gh]');
   if (gh && Date.now() - dragJustEnded > 150) { const k = gh.dataset.gh; if (S.device.collapsed[k]) delete S.device.collapsed[k]; else S.device.collapsed[k] = 1; saveDevice(); return renderTasksBody(); } // TASK-38
   const ex = t.closest('[data-expand]'); if (ex) { S.expanded[ex.dataset.expand] = !S.expanded[ex.dataset.expand]; return renderTasksBody(); }
-  const mo = t.closest('[data-more]'); if (mo) { S.more = mo.dataset.more; return renderMore(); }
+  const mo = t.closest('[data-more]'); if (mo) { if (/^(stopwatch|pomodoro|plantimer)$/.test(mo.dataset.more)) S.timerFrom = { tab: 'more', more: S.more }; S.more = mo.dataset.more; renderMore(); return renderTimerBar(); } // MR-19: the bar follows too
   const rs = t.closest('[data-restore]');
   if (rs) { const [coll, id] = rs.dataset.restore.split(':'); const out = act('restore', () => C.restore(S.db, coll, id, new Date()), 'Restored'); void out; return; }
   const bk = t.closest('[data-bak]');
@@ -1871,7 +1945,7 @@ function onClick(e) {
   if (imp) { if (imp.dataset.imp === 'go') doImport(); else { S.importPreview = null; showImportPreview(); } }
 }
 function onChange(e) {
-  if (e.target.id === 's_pauto') { const on = e.target.checked; act('pomo-auto', () => C.update(S.db, 'settings', 'settings', { pomoAutoExtend: on }, new Date()), on ? 'Pomodoro runs over: always extended' : 'Pomodoro runs over: asked each time'); return; } // SET-9
+  if (e.target.id === 's_pauto') { const on = e.target.checked; act('pomo-auto', () => C.update(S.db, 'settings', 'settings', { pomoAutoExtend: on }, new Date()), on ? 'Pomodoro: the next phase is adjusted automatically' : 'Pomodoro: asked each time'); return; } // SET-9
   if (e.target.id === 's_reset') { act('reset-hour', () => C.update(S.db, 'settings', 'settings', { resetHour: +e.target.value }, new Date()), 'Day now starts at ' + (+e.target.value === 0 ? 'midnight' : e.target.value + 'am')); S.viewDay = today(); render(); }
   if (e.target.id === 's_file') {
     const f = e.target.files[0]; if (!f) return;
@@ -1910,7 +1984,14 @@ async function boot() {
   document.addEventListener('pointermove', onPointerMove);
   document.addEventListener('pointerup', onPointerUp);
   document.addEventListener('pointercancel', () => { if (PG) planGestureEnd(); if (G) { endGesture(); clearMarks(); } clearTimeout(lp); });
+  // MR-31 (Isabella: nothing ever zooms). iOS Safari can ignore user-scalable=no, so pinch gestures and two-finger moves
+  // are cancelled here too. One-finger moves (scroll, swipe, drag) are left alone.
+  ['gesturestart', 'gesturechange'].forEach(n => document.addEventListener(n, e => e.preventDefault(), { passive: false }));
+  document.addEventListener('touchmove', e => { if (e.touches && e.touches.length > 1) e.preventDefault(); }, { passive: false });
   document.addEventListener('touchmove', onTouchMove, { passive: false });
+  // MR-34: holding a card, plan row or On deck row never starts a text selection or the copy / paste callout;
+  // fields and notes stay selectable
+  document.addEventListener('selectstart', e => { const el = e.target.nodeType === 1 ? e.target : e.target.parentElement; if (el && el.closest('.card,.prow,.pdeck,.srow') && !el.closest('input,textarea,[contenteditable]')) e.preventDefault(); });
   document.addEventListener('keydown', onStepKey);
   document.addEventListener('focusout', e => { const rn = e.target.closest && e.target.closest('[data-srenamein]'); if (rn) setTimeout(() => finishRename(rn), 0); });
   document.addEventListener('click', onClick);
@@ -1937,7 +2018,7 @@ async function boot() {
   if (S.device.lastVersion && S.device.lastVersion !== C.VERSION) toast('🆕 Updated to v' + C.VERSION); // APP-6
   S.device.lastVersion = C.VERSION; saveDevice();
   setInterval(checkDay, 30000);
-  setInterval(timerTickUI, 1000);
+  setInterval(timerTickUI, 250); // 4 times a second, so the shown second never skips (a 1 s timer drifts and jumps 2 s now and then); only changed text is written
   if (await Backups.open()) maybeBackup();
   if (location.hash === '#smoke') window.__smoke = { S, render, doImport, openDetail, tick, timerTickUI }; // used only by the headless smoke check
 }
