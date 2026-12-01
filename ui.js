@@ -165,14 +165,14 @@ function celebrate() { buzz(); /* theme confetti and sound arrive with the theme
 
 // ---------------------------------------------------------------- sheets and menus
 function openSheet(html, onClose) {
-  const sh = $('sheet'); sh.onclick = sh.oninput = sh.onchange = null;
+  const sh = $('sheet'); sh.onclick = sh.oninput = sh.onchange = null; sh.className = 'sheet'; // a popup's own layout class (MR-54 picker) never carries over
   document.body.classList.add('sheet-open'); // QA-1: toasts move to the top so they never cover the popup's buttons
   sh.innerHTML = html; sh.style.display = 'block'; $('sheet-bg').style.display = 'block';
   $('sheet').scrollTop = 0; S.onSheetClose = onClose || null;
 }
 function closeSheetReal() { closeSheet(); }
 function closeSheet() {
-  $('sheet').style.display = 'none'; $('sheet-bg').style.display = 'none'; $('sheet').innerHTML = '';
+  $('sheet').style.display = 'none'; $('sheet-bg').style.display = 'none'; $('sheet').innerHTML = ''; $('sheet').className = 'sheet';
   document.body.classList.remove('sheet-open');
   S.detail = null; if (S.onSheetClose) { const f = S.onSheetClose; S.onSheetClose = null; f(); }
 }
@@ -438,18 +438,47 @@ function planComplete(name) { // PLAN-31/32: a short toast (confetti waits for t
   celebrate();
   setTimeout(() => { const sp = $('toasts').querySelector('.toast span'), msg = '🎉 ' + name + ' complete!'; if (sp) sp.textContent = msg + ' ' + sp.textContent; else toast(msg); }, 0);
 }
-function openPlanPicker(pid) { // "+ Add tasks": tick tasks in or out of the plan, applied together (one Undo)
+function pickInfo(t, inPlan) { // MR-54: one short line per picker row, so similar names are easy to tell apart
+  const vd = S.viewDay, s = C.taskState(S.db, t, vd);
+  if (inPlan) return 'already in this plan';
+  if (C.contributions(S.db, t.id, vd, vd).some(c => c.done > 0)) return 'done today';
+  if (t.type === 'recurring') return recurringStatus(t, s).replace(/<[^>]*>/g, '');
+  if (t.type === 'one-time' && t.dueDate) { const n = C.daysBetween(vd, t.dueDate); return n < 0 ? -n + 'd overdue' : n === 0 ? 'due today' : n === 1 ? 'due tomorrow' : 'due in ' + n + ' days'; }
+  if (t.type === 'daily') { const k = C.streak(S.db, t, vd); if (k) return '🔥 ' + k; }
+  if (t.log === 'time') { const m = C.investedMinutes(S.db, t, vd); if (m) return C.fmtMinutes(m) + ' invested'; }
+  return C.CAT_LABEL[t.category];
+}
+function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a row to select or unselect it; applied together on Done (one Undo)
   const inPlan = new Set(pid === 'today' ? C.todayList(S.db, S.viewDay).main : C.planView(S.db, pid, S.viewDay).rows.map(r => r.taskId));
   const chosen = new Set(inPlan);
   const tasks = Object.values(S.db.tasks).filter(t => C.live(t) && !t.archived && (inPlan.has(t.id) || !(t.type === 'one-time' && C.taskState(S.db, t, S.viewDay).finished))) // finished one-time tasks are left out (one already in the plan stays, so it can be taken out)
     .sort((a, b) => a.name.localeCompare(b.name));
-  const list = q => tasks.filter(t => !q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0).map(t =>
-    '<label class="pick"><input type="checkbox" data-pick="' + esc(t.id) + '"' + (chosen.has(t.id) ? ' checked' : '') + '><span class="dot cat-' + t.category + '"></span><span>' + esc(t.name) + '</span></label>').join('') || '<div class="hint">No tasks match.</div>';
-  openSheet('<h3>Add tasks</h3><input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off"><div id="pk_list" class="picklist">' + list('') + '</div>' +
-    '<div class="btns"><button class="sec" data-pk="cancel">Cancel</button><button class="pri" data-pk="done">Done</button></div>');
-  $('pk_q').oninput = e => { $('pk_list').innerHTML = list(e.target.value); };
-  $('sheet').onchange = e => { const c = e.target.closest('[data-pick]'); if (c) { if (c.checked) chosen.add(c.dataset.pick); else chosen.delete(c.dataset.pick); } };
-  $('sheet').onclick = e => {
+  const info = {}; tasks.forEach(t => { info[t.id] = pickInfo(t, inPlan.has(t.id)); });
+  let q = '';
+  const shown = k => tasks.filter(t => t.type === k && (!q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0));
+  const row = t => '<button type="button" class="pkrow tint-' + t.category + (chosen.has(t.id) ? ' sel' : '') + '" data-pick="' + esc(t.id) + '" aria-pressed="' + chosen.has(t.id) + '">' +
+    '<span class="pkn"><b>' + esc(t.name) + '</b><span>' + esc(info[t.id]) + '</span></span><span class="pkck" aria-hidden="true">' + (chosen.has(t.id) ? '✓' : '') + '</span></button>';
+  const chips = () => C.TYPES.map(k => '<button type="button" class="pkchip" data-pksec="' + k + '"><i>' + TYPE_ICON[k] + '</i><b>' + esc(C.TYPE_LABEL[k]) + '</b><span>' + shown(k).length + '</span></button>').join('');
+  const list = () => C.TYPES.map(k => { const r = shown(k); return '<div class="pksec" id="pks-' + k + '"><div class="pksh">' + TYPE_ICON[k] + ' ' + esc(C.TYPE_LABEL[k]) + '<span>' + r.length + '</span></div>' + (r.length ? r.map(row).join('') : '<div class="empty small">Nothing here.</div>') + '</div>'; }).join('');
+  const foot = () => {
+    const add = [...chosen].filter(id => !inPlan.has(id)).length, rem = [...inPlan].filter(id => !chosen.has(id)).length;
+    return '<b>' + chosen.size + ' selected</b>' + (add || rem ? ' · ' + [add ? 'adds ' + add : '', rem ? 'removes ' + rem : ''].filter(Boolean).join(', ') : '');
+  };
+  const pname = pid === 'today' ? "What's on today" : S.db.plans[pid].name;
+  openSheet('<h3>Add to ' + esc(pname) + '</h3><input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">' +
+    '<div class="pkchips" id="pk_chips">' + chips() + '</div><div id="pk_list" class="pklist">' + list() + '</div>' +
+    '<div class="pkfoot"><span class="pkcnt" id="pk_cnt">' + foot() + '</span><button class="sec" data-pk="cancel">Cancel</button><button class="pri" data-pk="done">Done</button></div>');
+  const sh = $('sheet'); sh.classList.add('pksheet'); sh.style.display = 'flex'; // MR-54: only the list scrolls; the footer stays on screen
+  $('pk_q').oninput = e => { q = e.target.value; $('pk_list').innerHTML = list(); $('pk_chips').innerHTML = chips(); };
+  sh.onclick = e => {
+    const pr = e.target.closest('[data-pick]');
+    if (pr) { const id = pr.dataset.pick; if (chosen.has(id)) chosen.delete(id); else chosen.add(id); pr.outerHTML = row(S.db.tasks[id]); $('pk_cnt').innerHTML = foot(); return; }
+    const ch = e.target.closest('[data-pksec]');
+    if (ch) { // MR-54: a chip jumps to its section (the list box scrolls, never the page)
+      const L = $('pk_list'), sec = $('pks-' + ch.dataset.pksec);
+      L.scrollTop = sec.offsetTop - L.offsetTop;
+      sh.querySelectorAll('.pkchip').forEach(c => c.classList.toggle('on', c === ch)); return;
+    }
     const b = e.target.closest('[data-pk]'); if (!b) return;
     closeSheet(); if (b.dataset.pk !== 'done') return;
     const add = [...chosen].filter(id => !inPlan.has(id)), rem = [...inPlan].filter(id => !chosen.has(id));

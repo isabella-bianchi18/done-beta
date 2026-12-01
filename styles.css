@@ -272,9 +272,23 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
 .phead { position: relative; padding-right: 84px; }
 .pmenu { position: absolute; right: 0; top: -4px; border: none; background: var(--neutral); color: var(--text); border-radius: 10px; width: 36px; height: 32px; font-size: 1.1rem; cursor: pointer; }
 .add.padd { display: block; width: 100%; margin-top: 12px; padding: 10px; }
-.picklist { max-height: 50vh; overflow-y: auto; margin-top: 8px; }
-.pick { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-top: 1px solid var(--border); font-weight: 500; cursor: pointer; overflow-wrap: anywhere; }
-.pick input { width: 20px; height: 20px; flex: none; margin: 0; }
+/* MR-54 "+ Add tasks" picker (design-prep\mock-picker.html): chips jump to a section, rows are tapped to select, the footer stays put */
+.sheet.pksheet { flex-direction: column; overflow: hidden; max-height: 86vh; padding: 18px 16px 14px; }
+.pksheet h3 { margin-bottom: 10px; }
+.pkchips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 10px; flex: none; }
+.pkchip { border: 2px solid transparent; background: var(--neutral); color: var(--text); border-radius: 16px; padding: 5px 2px; display: flex; flex-direction: column; align-items: center; line-height: 1.15; min-width: 0; cursor: pointer; }
+.pkchip i { font-style: normal; font-size: .9rem; } .pkchip b { font-weight: 600; font-size: .7rem; white-space: nowrap; letter-spacing: -.01em; } .pkchip span { font-size: .65rem; color: var(--dim); }
+.pkchip.on { border-color: var(--accent-dark); background: var(--card); } .pkchip.on b { font-weight: 800; color: var(--accent-dark); }
+.pklist { overflow-y: auto; margin: 10px -4px 0; padding: 0 4px; flex: 1 1 auto; min-height: 120px; }
+.pksh { position: sticky; top: 0; background: var(--card); z-index: 1; display: flex; justify-content: space-between; align-items: baseline; font-size: .85rem; font-weight: 800; color: var(--accent-dark); padding: 10px 2px 6px; }
+.pksh span { font-size: .72rem; color: var(--dim); font-weight: 600; }
+.pkrow { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 2px solid transparent; border-radius: 12px; padding: 10px; margin-bottom: 6px; background: var(--neutral); color: var(--text); cursor: pointer; }
+.pkrow.tint-growth { background: var(--growth-tint); } .pkrow.tint-home { background: var(--home-tint); } .pkrow.tint-work { background: var(--work-tint); }
+.pkn { flex: 1; min-width: 0; } .pkn b { display: block; font-size: .92rem; overflow-wrap: anywhere; } .pkn span { display: block; font-size: .74rem; color: var(--dim); }
+.pkck { width: 24px; height: 24px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, .18); flex: none; display: flex; align-items: center; justify-content: center; font-size: .8rem; font-weight: 800; color: #fff; }
+.pkrow.sel { border-color: var(--accent-dark); box-shadow: 0 0 0 2px var(--accent-soft); } .pkrow.sel .pkck { background: var(--accent-dark); border-color: var(--accent-dark); }
+.pkfoot { display: flex; gap: 8px; align-items: center; padding-top: 12px; border-top: 1px solid var(--border); margin-top: 6px; flex: none; }
+.pkcnt { flex: 1; font-size: .82rem; color: var(--dim); min-width: 0; } .pkcnt b { color: var(--text); } .pkfoot button { flex: none; }
 .sec.danger { color: var(--danger); }
 /* Plan tab (slice 2, step 2.6): dragging rows */
 .pclone { background: var(--card); border-radius: 10px; padding-left: 8px; padding-right: 8px; }
