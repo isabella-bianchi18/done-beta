@@ -69,7 +69,7 @@ main { padding: 0; }
 /* section headings: accent-coloured, like the old app */
 h4 { margin: 18px 2px 8px; font-size: 1rem; font-weight: 700; color: var(--accent-dark); display: flex; align-items: center; gap: 8px; }
 h4.rest { font-size: .9rem; color: var(--dim); }
-.sortsw { background: none; border: none; font-size: .78rem; font-weight: 600; padding: 2px 6px; cursor: pointer; color: var(--text); }
+.sortsw { background: none; border: none; font-size: .8rem; font-weight: 600; padding: 4px 10px; min-height: 40px; cursor: pointer; color: var(--text); } /* A11: 40 px tall */
 .sortline { display: flex; justify-content: flex-end; margin-top: 8px; }
 
 /* task cards: old .tcard, whole card in the category colour */
@@ -84,7 +84,7 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 .ck:active { background: var(--success-soft); color: #fff; }
 .ck.ck-none { border-style: dotted; border-color: var(--dim); cursor: default; }
 .body { flex: 1; min-width: 0; }
-.nm { font-size: .9rem; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.nm { font-size: .9rem; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: break-word; } /* F-A1 */
 
 .sub { font-size: .7rem; color: var(--dim); margin-top: 2px; display: flex; gap: 4px; flex-wrap: wrap; }
 .sub .due { color: var(--warn); font-weight: 600; } .sub .over { color: var(--danger); font-weight: 600; }
@@ -104,7 +104,7 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 .gh .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .gh .ar { display: inline-block; width: 1.1em; font-size: .7rem; }
 .gh .cnt { flex: none; font-weight: 400; font-size: .7rem; color: var(--dim); }
 
-.gbtns { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; } .gbtns button { border: none; background: var(--neutral); border-radius: 8px; font-size: .7rem; font-weight: 600; padding: 4px 8px; cursor: pointer; color: var(--text); }
+.gbtns { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; } .gbtns button { border: none; background: var(--neutral); border-radius: 10px; font-size: .8rem; font-weight: 600; padding: 8px 12px; min-height: 40px; cursor: pointer; color: var(--text); } /* A11: 40 px tall */
 .group > .sw, .group > .gbar { margin-left: 17px; }
 .restlist .card { padding: 8px 12px; }
 .more { background: none; border: none; color: var(--accent-dark); font-weight: 600; padding: 4px 2px; cursor: pointer; }
@@ -124,7 +124,7 @@ nav button.on::after { content: ''; position: absolute; bottom: 0; left: 25%; ri
 .group .drag-placeholder { margin-left: 17px; }
 
 /* toasts: the old pill toast with a yellow Undo */
-#toasts { position: fixed; left: 0; right: 0; bottom: 89px; z-index: 60; display: flex; justify-content: center; pointer-events: none; }
+#toasts { position: fixed; left: 0; right: 0; bottom: 89px; z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
 /* Review should-fix 1: over the page, a toast sits on a strip in the page colour, just above the bottom tabs, so no
    card button can show half under it and be tapped by mistake; while it shows, the page gets room to scroll clear of it. */
 #toasts:has(.toast) { background: var(--bg); padding: 6px 0; pointer-events: auto; }
@@ -166,7 +166,7 @@ body.sheet-open #toasts:has(.toast) { background: none; padding: 0; pointer-even
 .req { color: var(--warn); }
 
 /* buttons: the old .btn / .bpri / .bmut */
-.btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; } .btns button { flex: 1 1 0; min-width: min(100%, max-content); } /* three buttons wrap onto two rows on a narrow card instead of running off it */
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; } .btns button { flex: 1 1 0; min-width: min(100%, max-content); white-space: nowrap; } /* A9: a label never breaks inside its button */ /* three buttons wrap onto two rows on a narrow card instead of running off it */
 .pri { padding: 10px 16px; border-radius: 10px; border: none; font-size: .9rem; font-weight: 600; cursor: pointer; background: var(--accent); color: var(--on-accent); } /* LOOK-2: the old .bpri, pale purple #a78bfa with white text */
 .sec { padding: 10px 16px; border-radius: 10px; border: none; font-size: .9rem; font-weight: 600; cursor: pointer; background: var(--neutral); color: var(--dim); }
 .wide { width: 100%; margin-top: 8px; }
@@ -257,10 +257,10 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
 .pmeta { font-size: .78rem; color: var(--dim); margin: 3px 0 8px; }
 .pcard .pbar { margin-bottom: 8px; }
 .prow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 2px; border-top: 1px solid var(--border); touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: pointer; }
-.prow .nm { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.prow .nm { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: break-word; } /* F-A1: wrap between words; only a word longer than the whole line is split */
 .prow.done .nm { color: var(--dim); text-decoration: line-through; font-weight: 500; }
 .prow.done .ck { background: var(--success); color: #fff; }
-.prow .ck { width: 28px; height: 28px; font-size: .85rem; }
+.prow .ck { width: 40px; height: 40px; font-size: 1rem; } /* A11: a 40 px tap target, like the app's other buttons */
 .ppill { font-size: .7rem; background: var(--accent-soft); color: var(--accent-dark); border-radius: 10px; padding: 2px 8px; white-space: nowrap; }
 .ppill.own { background: transparent; color: var(--dim); box-shadow: inset 0 0 0 1px var(--border); } /* MR-25: the task's own goal, dimmer than a plan goal (old app) */
 .pcard h4.also { margin: 14px 2px 4px; font-size: .85rem; color: var(--dim); }
@@ -295,9 +295,9 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
 .ptab.drop { outline: 2px dashed var(--accent-dark); outline-offset: 1px; }
 #planlist .drag-placeholder { margin: 2px 0; border-radius: 10px; }
 /* Timers (slice 3, step 3.2): the Stopwatch screen and the timer bar (TBAR-1..3) */
-.tclock { font-size: 3.2rem; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; color: var(--accent-dark); margin: 6px 0; }
-.tpts { text-align: center; color: #f59e0b; font-weight: 600; }
-.twork { text-align: center; margin: 8px 0 4px; overflow-wrap: anywhere; }
+.tclock { font-size: 3.6rem; font-weight: 800; letter-spacing: -1px; line-height: 1.05; text-align: center; font-variant-numeric: tabular-nums; color: var(--text); margin: 10px 0 2px; } /* MR-55: dark, not purple */
+.tpts { display: inline-block; margin-top: 8px; font-size: .82rem; font-weight: 700; color: #b45309; background: #fff7e6; border-radius: 10px; padding: 3px 10px; min-height: 1.2em; } /* MR-55: points in a pill */
+.twork { display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center; margin: 0; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
 .tpaused { text-align: center; }
 .ttot { text-align: center; font-variant-numeric: tabular-nums; }
 .tsum { overflow-wrap: anywhere; }
@@ -305,6 +305,7 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
 .sug { text-align: left; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 10px; padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
 #tbar { position: fixed; left: 50%; transform: translateX(-50%); width: min(448px, calc(100% - 32px)); bottom: 85px; z-index: 55; display: flex; align-items: center; gap: 8px; background: var(--accent-dark); color: #fff; border-radius: 14px; padding: 8px 10px 8px 14px; box-shadow: var(--shadow); cursor: pointer; }
 #tbar[hidden] { display: none; }
+body.sheet-open #tbar { z-index: 39; } /* qa-walk: under an open popup's backdrop, so it never covers a popup's buttons (it covered the picker's Done) */
 #tbar .tb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: .9rem; }
 #tbar .tb-time { font-variant-numeric: tabular-nums; font-weight: 700; }
 #tbar button { flex: none; border: none; background: rgba(255, 255, 255, .22); color: #fff; border-radius: 10px; width: 38px; height: 34px; font-size: .95rem; cursor: pointer; }
@@ -312,18 +313,18 @@ body.has-timer .app { padding-bottom: calc(160px + env(safe-area-inset-bottom));
 body.has-timer:has(#toasts .toast) .app { padding-bottom: calc(230px + env(safe-area-inset-bottom)); }
 body.has-timer:not(.sheet-open) #toasts { bottom: 141px; }
 /* Timers (slice 3, step 3.3): Pomodoro */
-.tphase { text-align: center; font-weight: 700; font-size: 1.05rem; color: var(--dim); }
+.tphase.brk { background: #e0f2fe; color: #0369a1; } /* MR-55: the Pomodoro phase is the mode chip */
 .tover { text-align: center; font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent-dark); margin: 6px 0; }
 #pane-more .inl label { margin: 0; }
 .fcard label.chk { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: .9rem; }
 .fcard label.chk input { width: auto; flex: none; margin: 0; }
 /* Timers (slice 3, step 3.4): the plan timer */
 .prun { position: absolute; right: 44px; top: -4px; border: none; background: var(--accent-dark); color: #fff; border-radius: 10px; width: 36px; height: 32px; font-size: .95rem; cursor: pointer; }
-.ptcur { border: 2px solid var(--accent); border-radius: 12px; padding: 12px; margin: 10px 0; text-align: center; }
+.ptcur { border: 2px solid var(--accent); border-radius: var(--radius); background: var(--accent-soft); padding: 14px; margin: 12px 0; text-align: center; } /* MR-55: the current task in a lilac card */
 .pt-name { font-weight: 700; font-size: 1.05rem; display: flex; gap: 8px; align-items: center; justify-content: center; overflow-wrap: anywhere; }
-.pt-clock { font-size: 1.8rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent-dark); }
+.pt-clock { font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--text); margin: 4px 0; }
 .pt-meta { font-size: .82rem; color: var(--dim); min-height: 1em; overflow-wrap: anywhere; }
-.ptfin b { color: var(--dim); }
+#pane-more .ptfin { opacity: .6; } .ptfin b { color: var(--dim); text-decoration: line-through; }
 /* MR-27: iOS zooms in on any field under 16 px and never zooms back out. On phones every field is at least 16 px
    (bigger ones stay bigger). !important so no later, more specific rule can shrink one again. User zoom stays allowed. */
 @media (max-width: 700px), (hover: none) { input, textarea, select { font-size: max(16px, 1em) !important; } }
@@ -359,3 +360,203 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
    phones keep the 480 px column. Popups stay centred at their own width. */
 @media (min-width: 701px) and (hover: hover) { .app { max-width: none; } }
 #sh_txt { width: 100%; box-sizing: border-box; margin-top: 8px; font: inherit; font-size: .8rem; resize: vertical; } /* MR-52: the copy-by-hand box */
+/* MR-55 timer screens (design-prep\mock-timers.html): one hero card, a mode chip, a progress bar, Stop outlined in red.
+   On the laptop the timer stays about 640 px wide and centred (Isabella's default). */
+.tscreen { max-width: 640px; margin: 0 auto; }
+.thead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; min-width: 0; }
+.thead h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.tmode { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 24px; box-sizing: border-box; font-size: .78rem; font-weight: 700; padding: 0 10px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-dark); white-space: nowrap; }
+.thero { text-align: center; padding: 20px 16px 16px; }
+.tsess .tclock { font-size: 2.2rem; margin-top: 0; }
+.tsub { font-size: .85rem; color: var(--dim); min-height: 1.3em; font-variant-numeric: tabular-nums; }
+.tprog { height: 6px; border-radius: 3px; background: var(--neutral); overflow: hidden; margin: 12px 4px 4px; } .tprog i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.tprog.over i { background: var(--warn); }
+.tctl { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.tctl button { flex: 1 1 0; min-width: min(100%, max-content); padding: 10px 8px; font-size: .88rem; line-height: 1.2; white-space: nowrap; } /* W2-A3: equal shares, but a long label ("⏭ Skip to Break") takes the width it needs instead of wrapping; on a very narrow screen a whole button moves to the next row */
+.tstop { border-radius: 10px; border: 2px solid var(--danger-soft); background: var(--card); color: var(--danger); font-weight: 700; font-size: .95rem; cursor: pointer; } /* MR-55: Stop ends things, so it isn't the main purple button */
+.tseg { display: grid; grid-template-columns: 1fr 1fr; background: var(--neutral); border-radius: 12px; padding: 3px; margin-top: 12px; }
+.tseg button { border: none; background: none; padding: 9px; border-radius: 10px; font-size: .88rem; font-weight: 600; color: var(--dim); cursor: pointer; }
+.tseg button.on { background: var(--card); color: var(--accent-dark); box-shadow: var(--shadow); }
+.tlens { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.step-l { font-size: .78rem; color: var(--dim); margin: 0 0 4px; }
+.tstep { display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); } /* MR-57: a soft pill, not a box */
+.tstep button { border: none; background: var(--accent-soft); width: 40px; height: 40px; border-radius: 50%; font-size: 1.2rem; font-weight: 700; color: var(--accent-dark); cursor: pointer; padding: 0; }
+.tstep input { font: inherit; font-size: 1.05rem; color: var(--text); border: none; background: transparent; box-shadow: none; text-align: center; font-weight: 700; padding: 8px 0; border-radius: 999px; width: 100%; min-width: 0; margin: 0; -moz-appearance: textfield; } .tstep input::-webkit-outer-spin-button, .tstep input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.tlenhint { margin: 4px 0 4px; }
+.tfold { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border); font-size: .88rem; color: var(--dim); }
+.tchoice { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; border: 2px solid var(--border); background: var(--card); color: var(--text); border-radius: var(--radius); padding: 14px; margin-bottom: 10px; cursor: pointer; }
+.tchoice .e { font-size: 1.8rem; flex: none; } .tchoice b { display: block; font-size: 1rem; } .tchoice span span { font-size: .8rem; color: var(--dim); }
+.tbig { text-align: center; } .tbig .e { font-size: 2.6rem; }
+.tstats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0 4px; }
+.tstats div { background: var(--neutral); border-radius: 12px; padding: 10px 4px; text-align: center; min-width: 0; } .tstats b { display: block; font-size: 1.05rem; font-variant-numeric: tabular-nums; } .tstats span { font-size: .7rem; color: var(--dim); }
+#pane-more .pdeck, #pane-more .ptfin { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; }
+/* MR-57 (Isabella): soft fields on the timer screens and a tappable task row that opens the chooser */
+.tfield { font: inherit; color: var(--text); width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 999px; background: var(--card); padding: 11px 16px; margin: 0; }
+.tpick { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 12px 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--text); font-weight: 600; cursor: pointer; min-width: 0; }
+.tpn { flex: 1; min-width: 0; overflow-wrap: anywhere; } .chev { color: var(--dim); flex: none; }
+.tptsset { display: flex; align-items: flex-end; gap: 10px; margin-top: 12px; } .tptsset > div { flex: 1; min-width: 0; }
+.tauto { flex: none; font-size: .82rem; padding: 10px 4px; }
+.tptsrow { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 8px; } .tptsrow .tpts { margin-top: 0; }
+.tpadj { width: 32px; height: 32px; border-radius: 50%; border: none; background: var(--accent-soft); color: var(--accent-dark); font-weight: 700; font-size: 1rem; cursor: pointer; padding: 0; flex: none; }
+/* HX-5 History tab (history-prep\mock-history.html; squares show points only, four shades by points: Q12, Q14) */
+.hstreak { text-align: center; font-size: .95rem; margin: 6px 0 4px; }
+.hmonth { margin: 6px 0 8px; } .hmonth b { color: var(--accent-dark); font-size: 1.1rem; }
+.hcal { padding: 12px 8px 10px; }
+.hgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.hw { text-align: center; font-size: .75rem; font-weight: 600; color: var(--dim); padding: 2px 0 4px; }
+.hsq { min-width: 0; aspect-ratio: 1 / 1.05; border: 2px solid transparent; border-radius: 10px; background: none; color: var(--text); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0; cursor: pointer; line-height: 1.1; }
+.hsq b { font-size: .9rem; } .hsq span { font-size: .68rem; font-weight: 700; color: var(--accent-dark); }
+.hsq:disabled { opacity: .35; cursor: default; }
+.hsq.lv1 { background: #f5f3ff; } .hsq.lv2 { background: #ede9fe; } .hsq.lv3 { background: #ddd6fe; } .hsq.lv4 { background: #c4b5fd; }
+.hsq.comp { background: #d1fae5; } .hsq.comp b { color: #15803d; }
+.hsq.today { border-color: var(--accent); } .hsq.sel { background: var(--accent); color: #fff; } .hsq.sel span { color: #fff; }
+@media (prefers-color-scheme: dark) { .hsq.lv1 { background: #2a2440; } .hsq.lv2 { background: #352c55; } .hsq.lv3 { background: #43376b; } .hsq.lv4 { background: #54448a; } .hsq.comp { background: #1b3527; } .hsq.comp b { color: #4ade80; } }
+.hkey { display: flex; justify-content: center; gap: 14px; font-size: .75rem; color: var(--dim); margin-top: 8px; } .hkey i { display: inline-block; width: 12px; height: 12px; border-radius: 4px; margin-right: 4px; vertical-align: -1px; } .hkey i.lv3 { background: #ddd6fe; } .hkey i.comp { background: #d1fae5; }
+.hcats { margin: 10px 0; }
+.hday h3 { margin: 0 0 4px; color: var(--accent-dark); }
+.hsum { font-size: .88rem; color: var(--dim); padding-bottom: 8px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.hrow { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid var(--border); color: var(--text); padding: 10px 0; cursor: pointer; min-width: 0; }
+.hmain { flex: 1; min-width: 0; } .hmain b { display: flex; align-items: center; gap: 6px; font-size: .95rem; overflow-wrap: anywhere; } .hmain > span { display: block; font-size: .8rem; color: var(--dim); overflow-wrap: anywhere; }
+.hnote { color: var(--text) !important; font-size: .8rem; }
+.hpts { flex: none; font-weight: 700; color: #16a34a; }
+.hkids { margin: -4px 0 6px 6px; padding-left: 10px; border-left: 3px solid var(--border); }
+.hkid { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; background: none; border: none; color: var(--text); padding: 6px 0; cursor: pointer; min-width: 0; } .hkid .hmain b { font-size: .88rem; font-weight: 600; }
+.hdet { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 4px 10px; font-size: .85rem; margin-bottom: 8px; } .hdet > div { display: contents; } /* label and value are the two columns of one row (qa-walk: they overlapped when a value wrapped) */ .hdet span { color: var(--dim); } .hdet b { overflow-wrap: anywhere; }
+.hwhen input { min-width: 0; }
+
+/* ---------------------------------------------------------------- Metrics (metrics-prep 1.1-1.4) */
+.mxhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mxhead h3 { margin: 8px 0; color: var(--accent-dark); }
+.lnk { background: none; border: none; color: var(--accent-dark); font-weight: 600; font-size: 1rem; padding: 10px 6px; cursor: pointer; }
+.mxsumrow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.mxsumrow b { font-weight: 600; } .mxsumrow span { color: var(--dim); font-size: .9rem; }
+.mxcard { padding-bottom: 10px; }
+.mxname { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; padding: 2px 0 10px; color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+.mxname b { flex: 1; min-width: 0; font-size: 1.02rem; overflow-wrap: anywhere; }
+.mxdots { display: flex; gap: 3px; flex-shrink: 0; }
+.mxdot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.mxdot.cur { width: 13px; height: 13px; outline: 2px solid var(--accent-dark); outline-offset: 1px; }
+.mxgo { color: var(--dim); font-size: 1.2rem; }
+.mxfaces { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.mxface { min-width: 44px; min-height: 56px; border: 2px solid transparent; border-radius: 14px; background: var(--neutral); color: var(--dim); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; padding: 4px 2px; font: inherit; }
+.mxface span { font-size: 1.5rem; line-height: 1.1; } .mxface b { font-weight: 500; font-size: .78rem; }
+.mxface.on { border-color: var(--accent-dark); background: var(--accent-soft); color: var(--accent-dark); } .mxface.on b { font-weight: 700; }
+.mxlinks h4, .mxcmp h4 { margin: 0 0 6px; }
+.mxlink { display: block; width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid var(--border); padding: 10px 0; color: var(--text); font: inherit; line-height: 1.4; cursor: pointer; }
+.mxlink small { display: block; color: var(--dim); font-size: .8rem; margin-top: 2px; }
+.mxstr { display: inline-block; border-radius: 10px; padding: 0 8px; font-size: .78rem; font-weight: 700; color: #fff; background: var(--accent); }
+.mxstr.s-strong { background: var(--accent-dark); } .mxstr.s-weak { background: #6b7280; }
+.mxnote { font-style: italic; margin-top: 8px; }
+.mxsel { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 6px; align-items: center; }
+.mxsel select { width: 100%; min-width: 0; font-size: 16px; padding: 10px 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--text); }
+.mxsel span { color: var(--dim); }
+.mxlag { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+.mxpill { border: 2px solid transparent; background: var(--neutral); color: var(--text); border-radius: 20px; padding: 8px 16px; font: inherit; font-weight: 500; cursor: pointer; min-height: 40px; }
+.mxpill.on { border-color: var(--accent-dark); background: var(--accent-soft); font-weight: 700; }
+.mxres small { color: var(--dim); } .mxsent { margin: 6px 0; line-height: 1.4; }
+.mxgraph { width: 100%; height: 90px; display: block; border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); }
+.mxkey { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .8rem; color: var(--dim); margin-top: 6px; }
+.mxkey i { display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+.mxdhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .mxdhead h3 { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.x { background: none; border: none; font-size: 1.2rem; color: var(--dim); padding: 8px; cursor: pointer; min-width: 44px; min-height: 44px; }
+.mxboxes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.mxbox { background: var(--neutral); border-radius: 14px; padding: 8px; text-align: center; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mxbox span { font-size: .78rem; color: var(--dim); } .mxbox b { font-size: 1.4rem; } .mxbox b.mxtr { font-size: .95rem; padding-top: 6px; } .mxbox small { font-size: .75rem; color: var(--dim); }
+.mxmonth { margin: 6px 0; }
+.mxchart { display: flex; gap: 4px; align-items: stretch; }
+.mxside { display: flex; flex-direction: column; justify-content: space-between; font-size: .8rem; padding: 2px 0; }
+.mxchart .mxgraph { height: 110px; flex: 1; min-width: 0; }
+.mxerow { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--border); background: var(--card); }
+.mxerow.dragging { opacity: .7; outline: 2px dashed var(--accent); }
+.mxhandle { font-size: 1.1rem; padding: 10px 6px; }
+.mxin, .mxadd input { flex: 1; min-width: 0; font-size: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 20px; background: var(--card); color: var(--text); }
+.mxarch { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--dim); }
+.mxadd { display: flex; gap: 8px; margin-top: 10px; } .mxadd .pri { flex-shrink: 0; }
+.mxcheck { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: var(--accent-soft); border: none; border-radius: 14px; padding: 12px; margin: 8px 0; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.mxcheck .ck { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--accent); display: inline-flex; align-items: center; justify-content: center; color: transparent; flex-shrink: 0; font-size: .85rem; }
+.mxcheck.done { background: var(--neutral); color: var(--dim); } .mxcheck.done .ck { background: var(--accent); color: #fff; }
+/* ---------------------------------------------------------------- Insights (metrics-prep 1.5) */
+.iswitch { display: grid; grid-template-columns: 1fr 1fr; background: var(--neutral); border-radius: 14px; padding: 4px; gap: 4px; margin-bottom: 12px; }
+.iswitch button { border: none; background: transparent; border-radius: 11px; padding: 10px; font: inherit; color: var(--dim); cursor: pointer; min-height: 44px; }
+.iswitch button.on { background: var(--card); color: var(--accent-dark); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.iavg { text-align: center; display: flex; flex-direction: column; gap: 4px; }
+.iavg span { color: var(--dim); } .iavg b { font-size: 1.8rem; color: var(--accent-dark); }
+.insights h4 { margin: 0 0 4px; } .insights .hint { margin-bottom: 8px; }
+.ibar { display: grid; grid-template-columns: minmax(56px, auto) minmax(0, 1fr) minmax(36px, auto); gap: 10px; align-items: center; padding: 3px 0; }
+.ibar .il { white-space: nowrap; } .ibar .v { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+.ibar .it { height: 14px; background: var(--neutral); border-radius: 7px; overflow: hidden; } .ibar .it i { display: block; height: 100%; background: var(--accent); border-radius: 7px; }
+.ibar.best .il { color: #16a34a; font-weight: 700; } .ibar.best .it i { background: #22c55e; }
+.ibar.worst .il { color: #dc2626; font-weight: 700; } .ibar.worst .it i { background: #ef4444; }
+.ilo { font-style: italic; margin-top: 8px; }
+.ibatch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .ibatch input { flex: 0 0 64px; width: 64px; font-size: 16px; padding: 8px 10px; text-align: center; border: 1px solid var(--border); border-radius: 20px; background: var(--card); color: var(--text); } /* soft pill fields (MR-57), one line at 360 px */
+/* ---------------------------------------------------------------- Techniques (TECH-1..4) */
+.tqhead { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; padding: 4px 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; min-height: 40px; }
+.tqhead b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tqn { font-size: .8rem; color: var(--dim); white-space: nowrap; }
+.tqpct { font-weight: 700; min-width: 40px; text-align: right; } .tqpct.good { color: #16a34a; } .tqpct.mid { color: #d97706; } .tqpct.low { color: #dc2626; }
+.tqbody { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.tquse { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: .88rem; }
+.tqu { flex: 1; min-width: 0; overflow-wrap: anywhere; } .tqd { color: var(--dim); font-size: .8rem; white-space: nowrap; } .tqx { min-width: 36px; min-height: 36px; }
+.tqlog { display: flex; gap: 6px; margin-top: 10px; }
+.tqnote { flex: 1; min-width: 0; font-size: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 20px; background: var(--card); color: var(--text); }
+.tqup { border: none; border-radius: 14px; min-width: 48px; min-height: 44px; font-size: 1.2rem; cursor: pointer; background: #dcfce7; }
+.tqdown { border: none; border-radius: 14px; min-width: 48px; min-height: 44px; font-size: 1.2rem; cursor: pointer; background: #fee2e2; }
+.tqdel { margin-top: 8px; background: none; border: none; color: #dc2626; font: inherit; font-size: .85rem; padding: 8px 0; cursor: pointer; }
+/* ---------------------------------------------------------------- Achievements, levels, Away (achievements-prep 1.1-1.4) */
+.lvbar { display: flex; align-items: center; gap: 8px; padding: 4px 6px 0; font-size: .78rem; color: var(--dim); }
+.lvbar span { font-weight: 700; color: var(--accent-dark); } .lvbar small { font-size: .72rem; white-space: nowrap; }
+.lvbar i { flex: 1; height: 5px; background: var(--neutral); border-radius: 3px; overflow: hidden; } .lvbar i b { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.achtoast { background: var(--accent-dark); color: #fff; }
+.achpop { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.achpop h3 { margin: 4px 0; color: var(--accent-dark); } .achpop p { margin: 2px 0; }
+.achbig { font-size: 3rem; line-height: 1.2; font-weight: 800; color: var(--accent-dark); }
+.achn { color: var(--dim); font-size: .9rem; }
+.achrow { display: flex; align-items: center; gap: 10px; padding: 6px 0; opacity: .5; filter: grayscale(.8); }
+.achrow.on { opacity: 1; filter: none; }
+.achi { font-size: 1.5rem; width: 34px; text-align: center; flex-shrink: 0; }
+.achm { display: flex; flex-direction: column; min-width: 0; } .achm b { font-weight: 600; } .achm span { font-size: .8rem; color: var(--dim); overflow-wrap: anywhere; }
+.hsgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+.hsbox { background: var(--neutral); border-radius: 14px; padding: 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hsbox span { font-size: .78rem; color: var(--dim); } .hsbox b { font-size: 1.15rem; color: var(--accent-dark); } .hsbox small { font-size: .75rem; color: var(--dim); }
+.banner.away { background: #e0f2fe; color: #075985; }
+.lnkb { font: inherit; }
+.awgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; } /* A3: From and To stacked, so each day label has the full width */
+.awgrid label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: .85rem; color: var(--dim); }
+.awgrid input { width: 100%; min-width: 0; box-sizing: border-box; font-size: 16px; padding: 10px 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--text); }
+/* ---------------------------------------------------------------- confetti (THM-4): over everything, never in the way of a tap */
+#confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 38; } /* A10: over the page, under popups (40/41), the timer bar (55) and toasts (60) */
+/* ---------------------------------------------------------------- export (EXP-1..4) */
+.xbtns { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 4px; }
+.xrange { flex-wrap: wrap; }
+.achtoday h4, .achhs h4, .achbadges h4, .tqcard h4 { margin: 0 0 8px; } /* a card's heading sits at its top, like Metrics and Insights */
+/* ---------------------------------------------------------------- A3 (tester): dates in the day-picker style, softer time fields */
+.dayf { display: flex; align-items: center; gap: 4px; min-width: 0; border: 1px solid var(--border); border-radius: 22px; background: var(--card); padding: 2px; }
+.dayf .dfa { flex: none; background: none; border: none; color: var(--accent-dark); font-size: 1rem; width: 40px; height: 40px; border-radius: 20px; cursor: pointer; }
+.dayf .dfa:disabled { opacity: .3; cursor: default; }
+.dayf .dfl { flex: 1; min-width: 0; background: none; border: none; color: var(--text); font: inherit; font-size: 16px; font-weight: 600; min-height: 40px; line-height: 1.15; cursor: pointer; overflow: hidden; white-space: normal; } /* W4b: too narrow for "Today · Wed, Sep 30", the date goes on a second line instead of being cut off */
+.dayf.empty .dfl { color: var(--dim); font-weight: 500; }
+.dayf .dfx { flex: none; background: var(--neutral); border: none; color: var(--dim); width: 36px; height: 36px; border-radius: 18px; cursor: pointer; }
+input.dfin { position: absolute; opacity: 0; width: 1px !important; height: 1px; min-height: 0 !important; padding: 0 !important; border: 0 !important; margin: 0; pointer-events: none; } /* W2-A1: time fields too */
+.hwhen { flex-wrap: wrap; } .hwhen .dayf { flex: 1 1 210px; }
+input[type="time"] { font-family: inherit; font-size: 16px; border: 1px solid var(--border); border-radius: 22px; padding: 9px 14px; background: var(--card); color: var(--text); min-height: 44px; }
+.hwhen input[type="time"] { flex: 1 1 110px; width: auto; }
+/* ---------------------------------------------------------------- A5 (tester): checkboxes in the theme colour, 22 px, on a 44 px tap row */
+input[type="checkbox"] { accent-color: var(--accent-dark); width: 22px !important; height: 22px; flex: none; margin: 0; cursor: pointer; }
+.sheet label.chk, .fcard label.chk, label.chk { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 2px 0; color: var(--text); font-size: .95rem; cursor: pointer; }
+/* ---------------------------------------------------------------- W2-A5 (tester): the last small tap targets reach 40 px at phone width */
+.banner button { display: inline-flex; align-items: center; min-height: 40px; padding: 0 6px; vertical-align: middle; }
+.qf .opt { min-height: 40px; padding: 4px 12px; }
+.mhead .opt { min-width: 40px; min-height: 40px; }
+.day button { min-width: 44px; min-height: 40px; }
+/* W2-A6: Pin / Archive / Delete carry words; on a narrow screen they take their own line under Save and Close */
+.drow.iconrow { flex-wrap: wrap; } .drow .ib { white-space: nowrap; font-size: .9rem; }
+@media (max-width: 560px) { .drow.iconrow .ib { order: 2; flex: 1 1 0; padding: 10px 6px; } .drow.iconrow .pri, .drow.iconrow [data-d="close"] { order: 1; } .drow.iconrow .pri { flex: 1 1 60%; } .drow.iconrow [data-d="close"] { flex: 1 1 30%; } }
+/* W3-A2: the import file field is a normal app button; the real field stays in the page (and the tab order), just unseen */
+.filebtn { display: flex; align-items: center; justify-content: center; position: relative; cursor: pointer; margin-top: 6px; min-height: 44px; }
+.filebtn:focus-within { outline: 2px solid var(--accent-dark); outline-offset: 2px; }
+input.vh, .vh { position: absolute !important; left: 0; top: 0; width: 1px !important; height: 1px !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0 !important; opacity: 0; }
+/* W4-A2: Category breakdown bars start at one fixed label column, like Best day of week */
+.ifix .ibar { grid-template-columns: 6.5em minmax(0, 1fr) minmax(36px, auto); }
+/* W4-A3: in the past-day and Away banners the links keep their 40 px tap area but sit on the text's line */
+.banner.past, .banner.away { display: flex; flex-wrap: wrap; align-items: center; column-gap: .3em; padding-top: 0; padding-bottom: 0; }
+.dfl .nw { white-space: nowrap; } /* W4b: the date itself never breaks */

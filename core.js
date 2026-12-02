@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.4'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
+const VERSION = '0.1.5'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
 const APP_NAME = 'Done! Beta';
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -21,7 +21,7 @@ const CATS = ['growth', 'home', 'work'];
 const CAT_LABEL = { growth: 'Growth', home: 'Home', work: 'Work' };
 const TYPES = ['one-time', 'recurring', 'daily', 'evergreen'];
 const TYPE_LABEL = { 'one-time': 'One-time', recurring: 'Recurring', daily: 'Daily', evergreen: 'Evergreen' };
-const COLLS = ['tasks', 'entries', 'groups', 'marks', 'snaps', 'plans', 'planRows', 'dayEdits'];
+const COLLS = ['tasks', 'entries', 'groups', 'marks', 'snaps', 'plans', 'planRows', 'dayEdits', 'metrics', 'ratings', 'techs', 'techUses', 'aways', 'badges', 'shows'];
 const DELETED_KEEP_DAYS = 7;          // Recently deleted window (UNDO-3)
 const TOMBSTONE_RULE = 'forever';     // deletion markers are kept forever (they are ~80 bytes)
 const AWAY_RETURN_MS = 5 * 60 * 1000; // DAY-12
@@ -51,16 +51,18 @@ function fromUtc(t) { const x = new Date(t); return dayKey(x.getUTCFullYear(), x
 function addDays(k, n) { const p = parseDay(k); return fromUtc(Date.UTC(p.y, p.m - 1, p.d + n)); }
 function daysBetween(a, b) { return Math.round((utcOf(b) - utcOf(a)) / 86400000); } // calendar labels in UTC: no DST inside
 function weekday(k) { return new Date(utcOf(k)).getUTCDay(); } // 0 = Sunday
-function weekStart(k) { return addDays(k, -((weekday(k) + 6) % 7)); } // Monday
+function weekStart(k, ws) { return addDays(k, ws === 'sun' ? -weekday(k) : -((weekday(k) + 6) % 7)); } // Monday, or Sunday with 'Week starts on: Sunday' (H0)
+function monthLead(db, y, m) { const wd = weekday(dayKey(y, m, 1)); return db.settings.weekStart === 'sun' ? wd : (wd + 6) % 7; } // blank squares before the 1st (H0)
+function weekLetters(db) { return db.settings.weekStart === 'sun' ? ['S', 'M', 'T', 'W', 'T', 'F', 'S'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S']; }
 function daysInMonth(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
-function periodStart(period, k) {
-  if (period === 'week') return weekStart(k);
+function periodStart(period, k, ws) {
+  if (period === 'week') return weekStart(k, ws);
   if (period === 'month') return k.slice(0, 8) + '01';
   if (period === 'year') return k.slice(0, 5) + '01-01';
   return k;
 }
-function periodEnd(period, k) {
-  const s = periodStart(period, k), p = parseDay(s);
+function periodEnd(period, k, ws) {
+  const s = periodStart(period, k, ws), p = parseDay(s);
   if (period === 'week') return addDays(s, 6);
   if (period === 'month') return dayKey(p.y, p.m, daysInMonth(p.y, p.m));
   if (period === 'year') return p.y + '-12-31';
@@ -117,13 +119,20 @@ function fmtMinutes(m) {
   const h = Math.floor(m / 60), r = m % 60;
   return h ? (r ? h + 'h ' + r + 'm' : h + 'h') : r + 'm';
 }
+// W4-A1: a short duration from seconds that never reads "0m" for under a minute: "10s", "12m", "12m 30s", "1h 5m"
+function fmtSecs(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  if (sec < 60) return sec + 's';
+  const s = sec % 60;
+  return fmtMinutes(Math.floor(sec / 60)) + (s && sec < 3600 ? ' ' + s + 's' : '');
+}
 
 // ---------------------------------------------------------------- database and records
 function newDb(deviceId) {
   return {
     schema: 1, epoch: rid('ep'), deviceId: deviceId || rid('dev'),
-    tasks: {}, entries: {}, groups: {}, marks: {}, snaps: {}, plans: {}, planRows: {}, dayEdits: {},
-    settings: { id: 'settings', resetHour: 4, lastCategory: 'growth', rev: 0 },
+    tasks: {}, entries: {}, groups: {}, marks: {}, snaps: {}, plans: {}, planRows: {}, dayEdits: {}, metrics: {}, ratings: {}, techs: {}, techUses: {}, aways: {}, badges: {}, shows: {},
+    settings: { id: 'settings', resetHour: 4, lastCategory: 'growth', weekStart: 'mon', insights: { batch: true, batchCount: 5, batchMinutes: 10 }, rev: 0 },
     legacy: {},
     meta: { clock: 0, lastDay: '', dirty: {}, importedAt: null },
     _unsaved: {}, _tx: null
@@ -191,10 +200,14 @@ function restore(db, coll, id, now) {
   return { ok: true };
 }
 function recentlyDeleted(db, now) {
-  const cut = (now || new Date()).getTime() - DELETED_KEEP_DAYS * 86400000, out = { tasks: [], entries: [] };
-  ['tasks', 'entries'].forEach(c => Object.values(db[c]).forEach(r => {
+  const cut = (now || new Date()).getTime() - DELETED_KEEP_DAYS * 86400000, out = { tasks: [], entries: [], metrics: [] };
+  ['tasks', 'entries', 'metrics'].forEach(c => Object.values(db[c]).forEach(r => {
     if (r.deletedAt && !r.undone && !r.purged && Date.parse(r.deletedAt) >= cut) out[c].push(r);
   }));
+  // HX-4 (trap T1): a session deleted with its lines is one item (childCount); those lines aren't listed on their own
+  const sess = {}; out.entries.forEach(r => { if (r.kind === 'session') sess[r.id] = r.deletedAt; });
+  const kids = {}; out.entries.forEach(r => { if (r.sessionId && sess[r.sessionId] === r.deletedAt) kids[r.sessionId] = (kids[r.sessionId] || 0) + 1; });
+  out.entries = out.entries.filter(r => !(r.sessionId && sess[r.sessionId] === r.deletedAt)).map(r => (r.kind === 'session' ? Object.assign({}, r, { childCount: kids[r.id] || 0 }) : r));
   Object.values(out).forEach(l => l.sort((a, b) => (a.deletedAt < b.deletedAt ? 1 : -1)));
   return out;
 }
@@ -207,6 +220,10 @@ function purgeOld(db, now) {
       touch(db, c, { id: r.id, deletedAt: r.deletedAt, purged: true, createdAt: r.createdAt }, now); n++;
     }
   }));
+  Object.values(db.ratings || {}).forEach(r => { // a purged metric takes its ratings with it (metrics-prep M3)
+    const m = db.metrics[r.metricId];
+    if (!r.purged && m && m.purged) { touch(db, 'ratings', { id: r.id, deletedAt: r.deletedAt || m.deletedAt, purged: true, createdAt: r.createdAt }, now); n++; }
+  });
   return n;
 }
 
@@ -294,12 +311,12 @@ function goalFor(t, day) { // the goal version in force on a day (DET-24)
   return v;
 }
 /** A goal change starts a new version from the current period, so old periods keep their old target. */
-function withGoal(t, goal, viewDay) {
+function withGoal(t, goal, viewDay, ws) {
   const cur = currentGoal(t);
   if (!goal || !(goal.target > 0)) return { goals: [], goalBank: 0 };
   if (cur && cur.target === goal.target && cur.period === goal.period) return { goals: t.goals, goalBank: t.goalBank };
   if (!cur) return { goals: [{ target: goal.target, period: goal.period, from: '' }], goalBank: t.goalBank || 0 };
-  const from = periodStart(goal.period, viewDay), goals = t.goals.filter(g => !g.from || g.from < from);
+  const from = periodStart(goal.period, viewDay, ws), goals = t.goals.filter(g => !g.from || g.from < from);
   goals.push({ target: goal.target, period: goal.period, from });
   return { goals, goalBank: t.goalBank || 0 };
 }
@@ -326,7 +343,7 @@ function orderAfterGroup(db, members) {
 function editTask(db, id, fields, viewDay, now) {
   const cur = db.tasks[id];
   const next = normTask(Object.assign(clone(cur), fields));
-  if ('goal' in fields) Object.assign(next, withGoal(cur, fields.goal, viewDay));
+  if ('goal' in fields) Object.assign(next, withGoal(cur, fields.goal, viewDay, db.settings.weekStart));
   delete next.goal;
   next.group = next.group ? ensureGroup(db, next.group, now) : '';
   return touch(db, 'tasks', next, now);
@@ -378,7 +395,7 @@ function hasPoints(task) { const p = task.points || {}; return (p.mode === 'fixe
 function makeEntry(db, f, now) {
   const d = now || new Date();
   const e = { id: rid('e'), kind: f.kind, at: iso(d), tz: -d.getTimezoneOffset(), day: f.day, deletedAt: null };
-  ['taskId', 'sessionId', 'name', 'category', 'taskType', 'minutes', 'seconds', 'count', 'unit', 'points', 'done', 'originalDay', 'source', 'note', 'fin', 'rate', 'pomo', 'workSeconds', 'breakSeconds']
+  ['taskId', 'sessionId', 'name', 'category', 'taskType', 'minutes', 'seconds', 'count', 'unit', 'points', 'done', 'originalDay', 'source', 'note', 'fin', 'rate', 'pomo', 'workSeconds', 'breakSeconds', 'workedAt', 'ptsSet']
     .forEach(k => { if (f[k] != null && f[k] !== '') e[k] = f[k]; });
   if (e.points == null) e.points = 0;
   if (e.done == null) e.done = 0;
@@ -468,8 +485,8 @@ function taskState(db, task, viewDay, now) {
     s.sleeping = !!task.sleepUntil && task.sleepUntil > viewDay;
     if (task.dueDate) s.dueDateIn = daysBetween(viewDay, task.dueDate); // DUE-2: 0 = due today, < 0 = overdue
   } else if (task.type === 'recurring') {
-    const r = recurInfo(task, cs, viewDay, createdDayOf(db, task));
-    s.never = r.never; s.dueIn = r.dueIn;
+    const r = recurInfo(task, cs, viewDay, createdDayOf(db, task), d => awayOn(db, d));
+    s.never = r.never; s.dueIn = r.dueIn; s.paused = !!r.paused;
     s.resting = !r.due && !early;
   } else if (task.type === 'daily') {
     // MR-44: on today an hourly goal keeps the task on the list until this hour's goal is met; it comes back each new hour.
@@ -485,7 +502,16 @@ function taskState(db, task, viewDay, now) {
 /** Is a recurring task due on a day? Every-N-days counts calendar days from the last completion;
  *  weekday tasks are due on the latest chosen weekday not yet done since (WKD-2: a missed day stays due
  *  until done or until the next chosen weekday replaces it, so it never piles up). */
-function recurInfo(task, cs, day, created) { // created: the day the task was made, by the day-reset rule
+function recurInfo(task, cs, day, created, isAway) { // isAway (W3): a "pauses while away" task is not due on Away days
+  const r = recurPlain(task, cs, day, created);
+  if (!isAway || task.awayMode !== 'pause') return r; // "keeps its schedule" tasks are unchanged and can be overdue after a trip (Q11)
+  if (isAway(day)) return Object.assign({}, r, { due: false, paused: true, dueIn: Math.max(1, r.dueIn == null ? 1 : r.dueIn) });
+  if (!r.due) return r;
+  let n = 0; // the first day back: the days it waited during a trip don't count as overdue (dueIn 0, not "5d overdue")
+  for (let d = addDays(day, r.dueIn), k = 0; d < day && k < 400; d = addDays(d, 1), k++) if (isAway(d)) n++;
+  return Object.assign({}, r, { dueIn: Math.min(0, r.dueIn + n) });
+}
+function recurPlain(task, cs, day, created) { // created: the day the task was made, by the day-reset rule
   const last = lastDoneDay(task, cs, true);
   if (task.repeat === 'weekdays') {
     const wd = task.weekdays || [];
@@ -508,7 +534,7 @@ function dueAtStart(db, task, day) { // for the day snapshot: was it on that day
     return !!task.dueDate && daysBetween(day, task.dueDate) <= 1 && !oneTimeFinished(task, before) && !(task.sleepUntil && task.sleepUntil > day);
   if (task.type !== 'recurring') return false;
   if (task.dueEarlyDay === day) return true;
-  return recurInfo(task, before, day, createdDayOf(db, task)).due;
+  return recurInfo(task, before, day, createdDayOf(db, task), d => awayOn(db, d)).due;
 }
 
 // ---------------------------------------------------------------- checklist steps (CHK-*)
@@ -600,7 +626,7 @@ function stats(db, task, viewDay) {
   const inRange = (a, b) => cs.filter(c => c.day >= a && c.day <= b);
   return {
     today: valueOf(task, inRange(viewDay, viewDay)),
-    week: valueOf(task, inRange(weekStart(viewDay), viewDay)),
+    week: valueOf(task, inRange(weekStart(viewDay, db.settings.weekStart), viewDay)),
     month: valueOf(task, inRange(periodStart('month', viewDay), viewDay)),
     life: valueOf(task, cs)
   };
@@ -626,7 +652,7 @@ function goalProgress(db, task, viewDay, now, todayK) {
     cs = contributions(db, task.id, viewDay).filter(c => Date.parse(c.at) >= h0 && Date.parse(c.at) < h0 + 3600000);
     label = 'This hour';
   } else if (g.period === 'total') { cs = contributions(db, task.id, viewDay); label = 'So far'; }
-  else { cs = contributions(db, task.id, viewDay, periodStart(g.period, viewDay)); label = { day: 'Today', week: 'This week', month: 'This month', year: 'This year' }[g.period]; }
+  else { cs = contributions(db, task.id, viewDay, periodStart(g.period, viewDay, db.settings.weekStart)); label = { day: 'Today', week: 'This week', month: 'This month', year: 'This year' }[g.period]; }
   if (g.period === 'day' && viewDay !== todayK) label = fmtDay(viewDay, todayK);
   const current = valueOf(task, cs), pct = Math.min(100, Math.round(current / g.target * 100));
   return { current, target: g.target, pct, met: current >= g.target, label, period: g.period };
@@ -641,9 +667,9 @@ function streak(db, task, viewDay, opts) {
   const created = String(task.createdAt || '').slice(0, 10);
   const rangeCs = (a, b) => { const out = []; Object.keys(days).forEach(d => { if (d >= a && d <= b) out.push.apply(out, days[d]); }); return out; };
   const stepped = (a, b) => { for (let d = a; d <= b; d = addDays(d, 1)) if (hasMark(db, task.id, d, 'skip') || away(d)) return true; return false; };
-  let p = periodStart(P, viewDay), n = 0, first = true, guard = 1000;
+  const ws = db.settings.weekStart; let p = periodStart(P, viewDay, ws), n = 0, first = true, guard = 1000;
   while (guard--) {
-    const end = periodEnd(P, p) < viewDay ? periodEnd(P, p) : viewDay;
+    const end = periodEnd(P, p, ws) < viewDay ? periodEnd(P, p, ws) : viewDay;
     let met;
     if (g) { const v = goalFor(task, p); if (!v || v.period !== P) break; met = valueOf(task, rangeCs(p, end)) >= v.target; }
     else met = doneOnDay(task, days[p] || []);
@@ -651,7 +677,7 @@ function streak(db, task, viewDay, opts) {
     else if (!first && !stepped(p, end)) break;
     first = false;
     if (!met && created && end < created) break;
-    p = periodStart(P, addDays(p, -1));
+    p = periodStart(P, addDays(p, -1), ws);
   }
   return n + (g ? task.goalBank || 0 : 0);
 }
@@ -712,30 +738,478 @@ function setEntryNote(db, entryId, note, now) { // NOTE-2: notes are edited with
   const next = clone(e); if (n) next.note = n; else delete next.note;
   return touch(db, 'entries', next, now);
 }
-// HIST-12/HIST-19, MR-43: the shared entry-edit popup. o = { minutes | count, day, time ('HH:MM' local), note }.
-// The entry counts on `day`; `at` gets that date and time. Points follow a new amount unless they had been set by hand.
-// A line inside a plan session keeps the session's date and time (the session is moved as a whole, HIST-11/16).
-function editEntry(db, entryId, o, now) {
+// HIST-12/HIST-19 (MR-43, extended by HX-6/HX-7): the shared entry-edit popup's rules. f may hold minutes, seconds, count,
+// done, points, note, and for Quick Log name and category; day + time ('HH:MM') move it. Returns {ok, entry} or {ok:false, reason}
+// with a reason code (EDIT_REASONS has the words). Points follow a new amount unless they were set by hand or sent in f.points.
+const EDIT_REASONS = { future: "Can't move an entry into the future", 'count required': 'A count needs at least 1', empty: 'Nothing left in this entry. Use Delete instead.',
+  negative: 'Numbers must be 0 or more', 'not allowed': "This line's date and time follow its plan session", gone: 'This entry was already deleted' };
+function editEntry(db, entryId, f, now) {
   const e = db.entries[entryId]; if (!e || !live(e)) return { ok: false, reason: 'gone' };
-  const task = e.taskId ? db.tasks[e.taskId] : null, next = clone(e), d = now || new Date();
-  const day = !e.sessionId && /^\d{4}-\d{2}-\d{2}$/.test(o.day || '') ? o.day : e.day;
-  const tm = e.sessionId ? null : /^(\d{1,2}):(\d{2})$/.exec(o.time || '');
-  const p = parseDay(day), old = new Date(e.at);
-  const at = tm ? new Date(p.y, p.m - 1, p.d, +tm[1], +tm[2]) : new Date(p.y, p.m - 1, p.d, old.getHours(), old.getMinutes(), old.getSeconds());
-  if (day > dayFor(d, db.settings.resetHour) || at > d) return { ok: false, reason: "Can't move an entry into the future" };
-  next.day = day; next.at = iso(at); next.tz = -at.getTimezoneOffset();
-  if (day !== e.day && !e.originalDay) next.originalDay = e.day; // HIST-13
-  if (next.originalDay === day) delete next.originalDay;
-  if (o.minutes != null && o.minutes !== '') {
-    const m = Math.max(0, Math.round(+o.minutes) || 0);
-    if (m !== (e.minutes || 0)) { next.minutes = m || null; next.seconds = null; if (e.workSeconds != null && !e.sessionId) next.workSeconds = m * 60; } // `seconds` is the part past whole minutes
+  const task = e.taskId ? db.tasks[e.taskId] : null, next = clone(e), d = now || new Date(), sess = e.kind === 'session', bonus = e.kind === 'bonus';
+  const num = v => (v == null || v === '' ? null : +v);
+  if (['minutes', 'seconds', 'count', 'points', 'done'].some(k => num(f[k]) != null && !(num(f[k]) >= 0))) return { ok: false, reason: 'negative' };
+  let moved = 0;
+  if (f.day != null || f.time != null) { // HX-7: date and time
+    if (e.sessionId || bonus) return { ok: false, reason: 'not allowed' };
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(f.day || '') ? f.day : e.day, old = new Date(e.at), tm = /^(\d{1,2}):(\d{2})$/.exec(f.time || '');
+    const hh = tm ? +tm[1] : old.getHours(), mm = tm ? +tm[2] : old.getMinutes(), ss = tm ? 0 : old.getSeconds(), p = parseDay(day);
+    const moment = new Date(p.y, p.m - 1, p.d + (hh < db.settings.resetHour ? 1 : 0), hh, mm, ss); // T2: 1:30 AM is the night after the date picked
+    if (day > dayFor(d, db.settings.resetHour) || moment > d) return { ok: false, reason: 'future' };
+    if (iso(moment) !== e.at || day !== e.day) {
+      moved = moment.getTime() - Date.parse(e.at);
+      if (!e.loggedAt) next.loggedAt = e.at;
+      if (day !== e.day && !e.originalDay) next.originalDay = e.day; // HIST-13
+      next.day = day; next.at = iso(moment); next.tz = -moment.getTimezoneOffset();
+      if (next.originalDay === day) delete next.originalDay;
+      if (next.loggedAt === next.at) delete next.loggedAt;
+    }
   }
-  if (o.count != null && o.count !== '') { const c = Math.max(0, Math.round(+o.count) || 0); if (c !== (e.count || 0)) next.count = c; }
-  if (!next.done && !(next.minutes > 0) && !(next.count > 0)) return { ok: false, reason: 'Nothing left to count: delete the entry instead' };
-  if (task && ((next.minutes || 0) !== (e.minutes || 0) || (next.count || 0) !== (e.count || 0)) && (e.points || 0) === pointsFor(task, { minutes: e.minutes || 0, count: e.count || 0 }))
+  if (!sess && !bonus) { // HX-6: amounts
+    const mIn = num(f.minutes), sIn = num(f.seconds);
+    if (mIn != null || sIn != null) {
+      const m = mIn != null ? Math.round(mIn) : e.minutes || 0;
+      const s = sIn != null ? Math.round(sIn) : m === (e.minutes || 0) ? e.seconds || 0 : 0; // minutes unchanged: its extra seconds stay
+      const tot = m * 60 + s;
+      if (tot !== entrySeconds(e)) { next.minutes = Math.floor(tot / 60) || null; next.seconds = tot % 60 || null; if (e.workSeconds != null && !e.sessionId) next.workSeconds = tot; }
+    }
+    if (num(f.count) != null) next.count = Math.round(num(f.count)) || (e.count == null ? null : 0);
+    if (task && task.log === 'count' && e.kind === 'task' && !e.sessionId && !(next.count >= 1)) return { ok: false, reason: 'count required' }; // LOG-4
+    if (num(f.done) != null && (e.sessionId || (e.kind === 'task' && task && task.log !== 'done'))) next.done = Math.round(num(f.done)) ? (e.sessionId ? Math.max(1, Math.round(num(f.done))) : 1) : 0;
+    if (e.kind === 'quick') { const nm = String(f.name == null ? '' : f.name).trim(); if (nm) next.name = nm.slice(0, 80); if (CATS.indexOf(f.category) >= 0) next.category = f.category; }
+  }
+  if (f.ptsSet != null) { if (f.ptsSet) next.ptsSet = true; else delete next.ptsSet; } // W3-A1: she typed the points (or went back to the task's)
+  if (num(f.points) != null) next.points = Math.round(num(f.points));
+  else if (task && (entrySeconds(next) !== entrySeconds(e) || (next.count || 0) !== (e.count || 0)) && (e.points || 0) === pointsFor(task, { minutes: e.minutes || 0, count: e.count || 0 }))
     next.points = pointsFor(task, { minutes: next.minutes || 0, count: next.count || 0 });
-  if (o.note !== undefined) { const n = cleanNote(o.note); if (n) next.note = n; else delete next.note; }
+  if (f.note !== undefined && !bonus) { const n = cleanNote(f.note); if (n) next.note = n; else delete next.note; }
+  if (!sess && !bonus && !next.done && !(entrySeconds(next) > 0) && !(next.count > 0) && !(next.points > 0)) return { ok: false, reason: 'empty' };
+  if (sess && moved) childrenOf(db, e.id).forEach(k => update(db, 'entries', k.id, { day: next.day, at: iso(new Date(Date.parse(k.at) + moved)) }, now)); // a session moves with its lines
   return { ok: true, entry: touch(db, 'entries', next, now) };
+}
+
+// ---------------------------------------------------------------- Metrics (metrics-prep M1-M4, M7, M9): ratings 0..3 (Rough, Meh, Good, Great)
+const FACES = ['😩', '😕', '🙂', '😄'], FACE_WORDS = ['Rough', 'Meh', 'Good', 'Great'];
+function metricsList(db, withArchived) { return Object.values(db.metrics || {}).filter(m => live(m) && (withArchived || !m.archivedDay)).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1)); }
+function convertMetrics(db, now, today) { // M1: the old metrics, once. They count toward complete days only from today (Isabella: no migration of old days)
+  const old = db.legacy && db.legacy.pending && db.legacy.pending.metrics;
+  if (!old || !old.length || Object.keys(db.metrics || {}).length) return 0;
+  let n = 0, order = 0;
+  old.forEach(m => {
+    const id = String(m.id || rid('m')), name = String(m.name || '').trim(); if (!name) return;
+    touch(db, 'metrics', { id, name, order: (order += 1000), archivedDay: '', createdDay: today, deletedAt: null }, now);
+    (m.entries || []).forEach(x => {
+      const d = String(x.date || '').slice(0, 10), v = +x.val;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d <= today && v >= 0 && v <= 3 && v === Math.floor(v)) { touch(db, 'ratings', { id: id + '|' + d, metricId: id, day: d, val: v, deletedAt: null }, now); n++; }
+    });
+  });
+  return n;
+}
+function addMetric(db, name, day, now) {
+  const n = String(name || '').trim(); if (!n) return null;
+  const last = metricsList(db, true).slice(-1)[0];
+  return touch(db, 'metrics', { id: rid('m'), name: n.slice(0, 40), order: orderBetween(last ? last.order : null, null), archivedDay: '', createdDay: day, deletedAt: null }, now);
+}
+function renameMetric(db, id, name, now) { const n = String(name || '').trim(); return n && live(db.metrics[id]) ? update(db, 'metrics', id, { name: n.slice(0, 40) }, now) : null; }
+function moveMetric(db, id, beforeId, now) {
+  if (!live(db.metrics[id]) || id === beforeId) return null;
+  const list = metricsList(db, true).filter(m => m.id !== id), i = beforeId ? list.findIndex(m => m.id === beforeId) : list.length;
+  if (i < 0) return null;
+  const a = list[i - 1], b = list[i], v = orderBetween(a ? a.order : null, b ? b.order : null);
+  const tight = (a && Math.abs(v - a.order) < 1e-6) || (b && Math.abs(b.order - v) < 1e-6);
+  if (tight) { list.forEach((m, k) => update(db, 'metrics', m.id, { order: (k + 1) * 1000 }, now)); return moveMetric(db, id, beforeId, now); }
+  return update(db, 'metrics', id, { order: v }, now);
+}
+function archiveMetric(db, id, day, now) { return live(db.metrics[id]) ? update(db, 'metrics', id, { archivedDay: day }, now) : null; }
+function unarchiveMetric(db, id, now) { return live(db.metrics[id]) ? update(db, 'metrics', id, { archivedDay: '' }, now) : null; }
+function deleteMetric(db, id, now) { return live(db.metrics[id]) ? softDelete(db, 'metrics', id, now) : null; }
+function metricsOn(db, day) { // T1: a metric counts from the day it was added until the day it was archived
+  return Object.values(db.metrics || {}).filter(m => live(m) && (m.createdDay || '') <= day && !(m.archivedDay && m.archivedDay <= day)).sort((a, b) => a.order - b.order);
+}
+function ratingOf(db, mid, day) { const r = (db.ratings || {})[mid + '|' + day]; return r && live(r) && live(db.metrics[mid]) ? r.val : null; }
+function setRating(db, mid, day, val, today, now) {
+  if (!live(db.metrics[mid])) return { ok: false, reason: 'gone' };
+  if (day > today) return { ok: false, reason: 'future' };
+  const v = +val; if (!(v >= 0 && v <= 3) || v !== Math.floor(v)) return { ok: false, reason: 'value' };
+  touch(db, 'ratings', { id: mid + '|' + day, metricId: mid, day, val: v, deletedAt: null }, now);
+  return { ok: true };
+}
+function clearRating(db, mid, day, now) { const r = (db.ratings || {})[mid + '|' + day]; if (r && live(r)) softDelete(db, 'ratings', r.id, now); }
+function dayRatings(db, day) { const ms = metricsOn(db, day), rated = ms.filter(m => ratingOf(db, m.id, day) != null).length; return { rated, total: ms.length, all: rated === ms.length }; }
+function metricVals(db, id, upTo) { return Object.values(db.ratings || {}).filter(r => live(r) && r.metricId === id && (!upTo || r.day <= upTo)).sort((a, b) => (a.day < b.day ? -1 : 1)); }
+const avgOf = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null);
+function faceOf(avg) { return avg == null ? '—' : FACES[Math.max(0, Math.min(3, Math.floor(avg + 0.5)))]; } // halves round up
+function trend(vals) { // least-squares slope over the last 14 ratings, at least 5 of them
+  const v = vals.slice(-14); if (v.length < 5) return 'steady';
+  const mx = (v.length - 1) / 2, my = avgOf(v); let num = 0, den = 0;
+  v.forEach((y, x) => { num += (x - mx) * (y - my); den += (x - mx) * (x - mx); });
+  const k = den ? num / den : 0;
+  return k > 0.04 ? 'up' : k < -0.04 ? 'down' : 'steady';
+}
+function metricStats(db, id, day) {
+  const all = metricVals(db, id, day), from7 = addDays(day, -6), mStart = day.slice(0, 8) + '01';
+  return { avg7: avgOf(all.filter(r => r.day >= from7).map(r => r.val)), month: avgOf(all.filter(r => r.day >= mStart).map(r => r.val)), life: avgOf(all.map(r => r.val)), trend: trend(all.map(r => r.val)) };
+}
+function metricMonth(db, id, y, m) { const out = []; for (let d = 1; d <= daysInMonth(y, m); d++) out.push(ratingOf(db, id, dayKey(y, m, d))); return out; }
+function pairsFor(db, a, b, lag, upTo) {
+  const out = [];
+  metricVals(db, a, upTo).forEach(r => { const d2 = addDays(r.day, lag || 0); if (upTo && d2 > upTo) return; const y = ratingOf(db, b, d2); if (y != null) out.push([r.val, y]); });
+  return out;
+}
+function pearson(pairs) { // null with fewer than 3 pairs or no variance: never a fake 0
+  if (pairs.length < 3) return null;
+  const mx = avgOf(pairs.map(p => p[0])), my = avgOf(pairs.map(p => p[1]));
+  let sxy = 0, sx = 0, sy = 0;
+  pairs.forEach(p => { sxy += (p[0] - mx) * (p[1] - my); sx += (p[0] - mx) * (p[0] - mx); sy += (p[1] - my) * (p[1] - my); });
+  return sx && sy ? sxy / Math.sqrt(sx * sy) : null;
+}
+function strengthOf(r) { const a = Math.abs(r); return a >= 0.7 ? 'Strong' : a >= 0.4 ? 'Moderate' : 'Weak'; }
+function linkSentence(an, bn, lag, r) { return 'When ' + an + ' is better, ' + (lag ? 'next-day ' : '') + bn + ' tends to be ' + (r >= 0 ? 'better too.' : 'worse.'); }
+function strongestLinks(db, day) {
+  const ms = metricsOn(db, day), out = [];
+  ms.forEach((a, i) => ms.forEach((b, j) => [0, 1].forEach(lag => {
+    if (a.id === b.id || (lag === 0 && j <= i)) return; // never itself (Q9); same-day pairs once (T3)
+    const pr = pairsFor(db, a.id, b.id, lag, day), r = pearson(pr);
+    if (r != null && pr.length >= 14 && Math.abs(r) >= 0.3) out.push({ a: a.id, b: b.id, lag, r, days: pr.length, strength: strengthOf(r), text: linkSentence(a.name, b.name, lag, r) });
+  })));
+  return out.sort((x, y) => Math.abs(y.r) - Math.abs(x.r)).slice(0, 3);
+}
+
+// ---------------------------------------------------------------- Insights (metrics-prep I1-I3)
+const INS_DEFAULT = { batch: true, batchCount: 5, batchMinutes: 10 };
+const insRule = db => Object.assign({}, INS_DEFAULT, db.settings.insights || {});
+const insEntries = db => Object.values(db.entries).filter(e => live(e) && (e.kind === 'task' || e.kind === 'timer' || e.kind === 'quick')); // a session counts through its lines
+const insVal = (e, mode) => (mode === 'tasks' ? doneOf(e) : e.points || 0);
+function usedDays(db, from, to) { const s = new Set(); Object.values(db.entries).forEach(e => { if (live(e) && e.day >= from && e.day <= to) s.add(e.day); }); return s; }
+function insightsAverage(db, today, mode) { // the last 7 full days (yesterday back); days not used are left out (INS-8, Q1)
+  const from = addDays(today, -7), to = addDays(today, -1), used = usedDays(db, from, to);
+  if (!used.size) return { value: 0, days: 0 };
+  const sum = insEntries(db).filter(e => e.day >= from && e.day <= to).reduce((s, e) => s + insVal(e, mode), 0);
+  return { value: Math.round(sum / used.size * 10) / 10, days: used.size };
+}
+function byWeekday(db, today, mode) {
+  const order = db.settings.weekStart === 'sun' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0], sums = {}, days = {};
+  Object.values(db.entries).forEach(e => { if (live(e) && e.day <= today) { const w = weekday(e.day); (days[w] = days[w] || new Set()).add(e.day); } });
+  insEntries(db).forEach(e => { if (e.day <= today) { const w = weekday(e.day); sums[w] = (sums[w] || 0) + insVal(e, mode); } });
+  const out = order.map(wd => ({ wd, avg: days[wd] ? Math.round((sums[wd] || 0) / days[wd].size * 10) / 10 : null })), have = out.filter(x => x.avg != null);
+  return { days: out, best: have.length >= 2 ? have.reduce((m, x) => (x.avg > m.avg ? x : m)).wd : null, worst: have.length >= 2 ? have.reduce((m, x) => (x.avg < m.avg ? x : m)).wd : null };
+}
+function byCategory(db, mode) { // MN-18: timer and plan points by their own category; entries with none are left out (Q5)
+  const t = {}; CATS.forEach(c => { t[c] = 0; });
+  insEntries(db).forEach(e => { if (t[e.category] != null) t[e.category] += insVal(e, mode); });
+  const p = pcts100(CATS.map(c => t[c]));
+  return CATS.map((c, i) => ({ cat: c, value: t[c], pct: p[i] }));
+}
+// W4-A2: whole percentages that add up to exactly 100 (largest remainder); all zero stays all zero
+function pcts100(vals) {
+  const all = vals.reduce((s, v) => s + (v > 0 ? v : 0), 0);
+  if (!all) return vals.map(() => 0);
+  const raw = vals.map(v => (v > 0 ? v : 0) / all * 100), out = raw.map(Math.floor);
+  let left = 100 - out.reduce((s, v) => s + v, 0);
+  raw.map((r, i) => [r - out[i], i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).forEach(([, i]) => { if (left > 0) { out[i]++; left--; } });
+  return out;
+}
+function localHour(e) { return new Date(Date.parse(e.at) + (e.tz || 0) * 60000).getUTCHours(); }
+function startMoment(db, e) { // Q4: a timer counts when it started; a plan line when that task was worked on, else at the session's start
+  if (e.sessionId) {
+    if (e.workedAt) return e.workedAt;
+    const s = db.entries[e.sessionId];
+    return s ? iso(new Date(Date.parse(s.at) - ((s.workSeconds || 0) + (s.breakSeconds || 0)) * 1000)) : e.at;
+  }
+  if (e.kind === 'timer') return iso(new Date(Date.parse(e.at) - (e.workSeconds != null ? (e.workSeconds || 0) + (e.breakSeconds || 0) : entrySeconds(e)) * 1000));
+  return e.at;
+}
+function isBackdated(e, resetHour) { // INS-6: logged for another day, or moved
+  if (e.originalDay || e.loggedAt) return true;
+  const d = new Date(Date.parse(e.at) + (e.tz || 0) * 60000), k = dayKey(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  return (d.getUTCHours() < resetHour ? addDays(k, -1) : k) !== e.day;
+}
+function batchIds(db, rule) { // INS-7: runs of batchCount or more entries within batchMinutes of the run's first
+  const out = new Set(); if (!rule.batch) return out;
+  const list = Object.values(db.entries).filter(e => live(e) && !e.sessionId && e.kind !== 'bonus').sort((a, b) => (a.at < b.at ? -1 : 1));
+  for (let i = 0; i < list.length;) {
+    const t0 = Date.parse(list[i].at); let j = i;
+    while (j + 1 < list.length && Date.parse(list[j + 1].at) - t0 <= rule.batchMinutes * 60000) j++;
+    if (j - i + 1 >= rule.batchCount) for (let k = i; k <= j; k++) { out.add(list[k].id); childrenOf(db, list[k].id).forEach(c => out.add(c.id)); }
+    i = j + 1;
+  }
+  return out;
+}
+const BLOCKS = [['12-5a', 'Late Night', 0, 5], ['5-8a', 'Early Morning', 5, 8], ['8a-12p', 'Morning', 8, 12], ['12-5p', 'Afternoon', 12, 17], ['5-9p', 'Evening', 17, 21], ['9p-12a', 'Night', 21, 24]];
+function byTimeBlock(db, mode, rule) {
+  const r = rule || insRule(db), batch = batchIds(db, r), sums = {}; let left = 0;
+  insEntries(db).forEach(e => {
+    const top = e.sessionId ? db.entries[e.sessionId] || e : e;
+    if (isBackdated(top, db.settings.resetHour) || batch.has(e.id)) { left++; return; }
+    const h = localHour(Object.assign({}, e, { at: startMoment(db, e) })), b = BLOCKS.find(x => h >= x[2] && h < x[3]);
+    sums[b[0]] = (sums[b[0]] || 0) + insVal(e, mode);
+  });
+  return { blocks: BLOCKS.map(x => ({ key: x[0], label: x[1], value: sums[x[0]] || 0 })), leftOut: left };
+}
+
+// ---------------------------------------------------------------- Techniques (TECH-1..4): anti-procrastination techniques and how each use went
+function convertTechs(db, now) { // the old app's techniques, once, from the import
+  const old = db.legacy && db.legacy.pending && db.legacy.pending.techniques;
+  if (!old || !old.length || Object.keys(db.techs || {}).length) return 0;
+  let n = 0;
+  old.forEach(t => {
+    const id = String(t.id || rid('tq')), name = String(t.name || t.title || '').trim(); if (!name) return;
+    touch(db, 'techs', { id, name, desc: String(t.desc || t.description || ''), deletedAt: null }, now);
+    (t.entries || t.uses || []).forEach((u, i) => { // the old app: entries [{date, note, thumbsUp}]
+      if (!u || typeof u !== 'object') return;
+      const bad = u.thumbsUp === false || (u.thumbsUp == null && u.good === false);
+      touch(db, 'techUses', { id: id + '|' + i, techId: id, day: String(u.date || '').slice(0, 10), good: bad ? 0 : 1, note: cleanNote(u.note), deletedAt: null }, now); n++;
+    });
+  });
+  return n;
+}
+function techsList(db) { // TECH-1: by success rate, then by number of uses
+  return Object.values(db.techs || {}).filter(live).map(t => {
+    const uses = Object.values(db.techUses || {}).filter(u => live(u) && u.techId === t.id).sort((a, b) => (a.day !== b.day ? (a.day < b.day ? 1 : -1) : (a.createdAt || '') < (b.createdAt || '') ? 1 : -1)), good = uses.filter(u => u.good).length;
+    return { tech: t, uses, n: uses.length, rate: uses.length ? Math.round(good / uses.length * 100) : null };
+  }).sort((a, b) => (b.rate == null ? -1 : b.rate) - (a.rate == null ? -1 : a.rate) || b.n - a.n || (a.tech.name < b.tech.name ? -1 : 1));
+}
+function addTechUse(db, techId, good, note, day, now) { return live(db.techs[techId]) ? touch(db, 'techUses', { id: rid('tu'), techId, day, good: good ? 1 : 0, note: cleanNote(note), deletedAt: null }, now) : null; }
+function addTech(db, name, now) { const n = String(name || '').trim(); return n ? touch(db, 'techs', { id: rid('tq'), name: n.slice(0, 80), desc: '', deletedAt: null }, now) : null; }
+// ---------------------------------------------------------------- themes (sync-prep T1; THM-1..3, SET-2, SET-8, CLR-4): the old app's own values
+const THEMES = {
+  default: { accent: '#a78bfa', accentDark: '#7c3aed', bg: '#f9fafb', surface: '#fff', cardTask: '#ede9fe', cardNeutral: '#f3f4f6', text: '#1f2937', textDim: '#6b7280', border: '#e5e7eb' },
+  fall: { accent: '#d97706', accentDark: '#92400e', bg: '#fffbeb', surface: '#fff', cardTask: '#fef3c7', cardNeutral: '#f5f5f4', text: '#451a03', textDim: '#78350f', border: '#fde68a' },
+  winter: { accent: '#3b82f6', accentDark: '#1e40af', bg: '#f0f9ff', surface: '#fff', cardTask: '#dbeafe', cardNeutral: '#f1f5f9', text: '#1e3a5f', textDim: '#475569', border: '#bfdbfe' },
+  spring: { accent: '#ec4899', accentDark: '#9d174d', bg: '#fdf2f8', surface: '#fff', cardTask: '#fce7f3', cardNeutral: '#faf5ff', text: '#1e293b', textDim: '#6b7280', border: '#fbcfe8' },
+  summer: { accent: '#eab308', accentDark: '#a16207', bg: '#fefce8', surface: '#fff', cardTask: '#fef08a', cardNeutral: '#fefce8', text: '#3f6212', textDim: '#854d0e', border: '#fde047' },
+  christmas: { accent: '#dc2626', accentDark: '#991b1b', bg: '#fef2f2', surface: '#fff', cardTask: '#fee2e2', cardNeutral: '#f5f5f4', text: '#14532d', textDim: '#166534', border: '#fbbf24' },
+  halloween: { accent: '#a855f7', accentDark: '#6b21a8', bg: '#fdf4ff', surface: '#fff', cardTask: '#f3e8ff', cardNeutral: '#f4f4f5', text: '#1e1b2e', textDim: '#6b21a8', border: '#c084fc' },
+  birthday: { accent: '#4ade80', accentDark: '#15803d', bg: '#f0fdf4', surface: '#fff', cardTask: '#dcfce7', cardNeutral: '#f5f5f4', text: '#052e16', textDim: '#15803d', border: '#86efac' }
+};
+const CAT_COLORS_BY_THEME = {
+  fall: { work: '#f0dcae', home: '#f3c8a0', growth: '#c8dba0' }, winter: { work: '#cfe3f7', home: '#e2e0fb', growth: '#bfeee0' },
+  spring: { work: '#dcd6f5', home: '#ffe1ef', growth: '#c9f2c9' }, summer: { work: '#fdf0a0', home: '#fdd8a0', growth: '#d4f0a0' },
+  christmas: { work: '#fbd0d0', home: '#c8e6c9', growth: '#fce8b0' }, halloween: { work: '#fcd9b0', home: '#e0c8f5', growth: '#cbe8b0' },
+  birthday: { work: '#c8e0fb', home: '#fbd0e8', growth: '#fdf0b0' }
+};
+const THEME_LABELS = { default: '🟣 Default', seasonal: '📅 Seasonal (auto)', fall: '🍂 Fall', winter: '❄️ Winter', spring: '🌸 Spring', summer: '☀️ Summer', christmas: '🎄 Christmas', halloween: '🎃 Halloween', birthday: '🎈 Birthday' };
+function seasonalTheme(date) { // THM-2 by the calendar month of the moment: it switches at midnight on the 1st (Isabella, Q13), not at the day reset
+  const m = (date || new Date()).getMonth();
+  return m <= 1 ? 'winter' : m <= 4 ? 'spring' : m === 5 ? 'birthday' : m <= 7 ? 'summer' : m === 9 ? 'halloween' : m === 11 ? 'christmas' : 'fall';
+}
+const resolveTheme = (name, date) => (name === 'seasonal' ? seasonalTheme(date) : THEMES[name] ? name : 'default');
+function themeVars(name) { // CSS variables a theme sets; null for Default (the stylesheet's own light and dark colours, LOOK-2)
+  const t = THEMES[name]; if (!t || name === 'default') return null;
+  const c = CAT_COLORS_BY_THEME[name];
+  return { '--accent': t.accent, '--accent-dark': t.accentDark, '--bg': t.bg, '--card': t.surface, '--accent-soft': t.cardTask, '--neutral': t.cardNeutral, '--text': t.text, '--dim': t.textDim, '--border': t.border,
+    '--growth-tint': c.growth, '--home-tint': c.home, '--work-tint': c.work }; // shortcut: other themes use their light palette in dark mode too (the old app has no dark variants); add some if she asks
+}
+
+// ---------------------------------------------------------------- Away mode (achievements-prep W1-W5; AWAY-1..12)
+const awaysLive = db => Object.values(db.aways || {}).filter(live);
+function awayOn(db, day) { return awaysLive(db).some(a => a.from <= day && day <= a.to); } // From..To inclusive; overlapping ranges from two devices are fine
+function activeAway(db, today) { return awaysLive(db).filter(a => a.from <= today && today <= a.to).sort((a, b) => (a.to < b.to ? 1 : -1))[0] || null; }
+function nextAway(db, today) { return awaysLive(db).filter(a => a.from > today).sort((a, b) => (a.from < b.from ? -1 : 1))[0] || null; } // Q12: a trip planned ahead
+const isDayKey = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+function startAway(db, from, to, today, now) {
+  if (!isDayKey(from) || !isDayKey(to)) return { ok: false, reason: 'date' };
+  if (to < from) return { ok: false, reason: 'order' };
+  if (from < today) return { ok: false, reason: 'past' };
+  if (awaysLive(db).some(a => a.from <= to && from <= a.to)) return { ok: false, reason: 'overlap' };
+  return { ok: true, away: touch(db, 'aways', { id: rid('aw'), from, to, welcomed: false, deletedAt: null }, now) };
+}
+function changeAway(db, id, to, today, now) { // Q15: a new end date
+  const a = db.aways[id]; if (!live(a)) return { ok: false, reason: 'gone' };
+  if (!isDayKey(to) || to < a.from || to < today) return { ok: false, reason: 'order' };
+  if (awaysLive(db).some(x => x.id !== id && x.from <= to && a.from <= x.to)) return { ok: false, reason: 'overlap' };
+  return { ok: true, away: update(db, 'aways', id, { to }, now) };
+}
+function endAway(db, today, now) { // Q10: today is a normal day again; a trip that started today is removed (Undo restores it)
+  const a = activeAway(db, today); if (!a) return { ok: false };
+  const y = addDays(today, -1);
+  if (y < a.from) { softDelete(db, 'aways', a.id, now); return { ok: true, removed: true, away: a }; }
+  return { ok: true, away: update(db, 'aways', a.id, { to: y, welcomed: true }, now) }; // T2: End now says Welcome back itself
+}
+function cancelAway(db, id, now) { return live(db.aways[id]) ? softDelete(db, 'aways', id, now) : null; } // Q12: a planned trip
+function awayCounts(db) { return Object.values(db.tasks).filter(t => live(t) && !t.archived && t.type === 'recurring' && t.awayMode === 'pause').length; }
+function welcomeDue(db, today) { return awaysLive(db).filter(a => a.to < today && !a.welcomed).sort((a, b) => (a.to < b.to ? 1 : -1))[0] || null; }
+function markWelcomed(db, id, now) { return live(db.aways[id]) ? update(db, 'aways', id, { welcomed: true }, now) : null; }
+function taskStreak(db, task, day) { return streak(db, task, day, { isAway: d => awayOn(db, d) }); } // W2: what every screen calls
+
+// ---------------------------------------------------------------- Achievements, high scores, levels (achievements-prep A1-A5; ACH-1..9, PTS-4/5/8)
+const topOf = (db, e) => (e.sessionId && db.entries[e.sessionId]) || e;
+const localDayOf = e => { const d = new Date(Date.parse(e.at) + (e.tz || 0) * 60000); return dayKey(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()); };
+const DAILY_ACH = [
+  ['early', '🌅', 'Early start', 'A task done before 9am'], ['hattrick', '🎩', 'Hat trick', '3 tasks done'], ['plan', '📋', 'Plan complete', 'Everything in What\'s on today done'],
+  ['focus', '⏱️', 'Focused hour', '60 minutes on a timer'], ['checkin', '📊', 'Checked in', 'All metrics rated'], ['sweep', '🧹', 'Clean sweep', 'A task in Growth, Home and Work']];
+function dailyAchievements(db, day) {
+  const es = Object.values(db.entries).filter(e => live(e) && e.day === day), rh = db.settings.resetHour, done = es.filter(e => doneOf(e) > 0);
+  const ms = metricsOn(db, day);
+  const focus = es.reduce((s, e) => s + (e.kind === 'session' ? e.workSeconds || 0 : e.kind === 'timer' ? (e.workSeconds != null ? e.workSeconds : entrySeconds(e)) : 0), 0); // Q6: typed time doesn't count
+  const cats = new Set(done.map(e => e.category).filter(Boolean));
+  const got = {
+    early: done.some(e => { const h = localHour(e); return !isBackdated(topOf(db, e), rh) && localDayOf(e) === day && h >= rh && h < 9; }), // Q4
+    hattrick: tasksDoneOn(db, day) >= 3, plan: planDone(db, day), // Q5: the metrics check-in doesn't count here; a past day reads its snapshot, like a complete day
+    focus: focus >= 3600, checkin: ms.length > 0 && dayRatings(db, day).all, sweep: CATS.every(c => cats.has(c))
+  };
+  return DAILY_ACH.filter(a => a[0] !== 'checkin' || ms.length).map(([key, icon, name, desc]) => ({ key, icon, name, desc, earned: got[key] }));
+}
+function dailyCounts(db, today) { // Q3: "Earned N times", over every day with entries (cached per change)
+  const k = db.meta.clock + '|' + today; if (db._dc && db._dc.k === k) return db._dc.v;
+  const days = new Set(); Object.values(db.entries).forEach(e => { if (live(e) && e.day <= today) days.add(e.day); });
+  const v = {}; days.forEach(d => dailyAchievements(db, d).forEach(a => { if (a.earned) v[a.key] = (v[a.key] || 0) + 1; }));
+  Object.defineProperty(db, '_dc', { value: { k, v }, writable: true, configurable: true, enumerable: false });
+  return v;
+}
+const BADGES = [['first', '🌱', 'First Task', 'Complete your first task'], ['week', '🔥', 'Week Warrior', '7 complete days in a row'], ['speed', '⚡', 'Speed Demon', '3 tasks in 1 hour'],
+  ['century', '💯', 'Century Club', 'Earn 100 points'], ['rising', '⭐', 'Rising Star', 'Earn 500 points'], ['summit', '🏔️', 'Summiteer', 'Earn 1,000 points'], ['rocket', '🚀', 'Rocket', 'Earn 2,000 points'],
+  ['legend', '👑', 'Legend', 'Earn 5,000 points'], ['diamond', '💎', 'Diamond', 'Earn 10,000 points'], ['decathlon', '🔟', 'Decathlon', '10 tasks in one day'], ['consistency', '📅', 'Consistency', '30 complete days in a row']];
+const PTS_BADGE = { century: 100, rising: 500, summit: 1000, rocket: 2000, legend: 5000, diamond: 10000 };
+function badgeStatus(db, today) { // Q1: always worked out from the history, so deleting what earned a badge loses it
+  const k = db.meta.clock + '|' + today; if (db._bs && db._bs.k === k) return db._bs.v;
+  const es = Object.values(db.entries).filter(e => live(e) && e.day <= today).sort((a, b) => (a.day !== b.day ? (a.day < b.day ? -1 : 1) : (a.at < b.at ? -1 : 1)));
+  const firstDay = {}; let pts = 0, n = 0; const perDay = {};
+  es.forEach(e => {
+    pts += e.points || 0; const dn = doneOf(e); n += dn; perDay[e.day] = (perDay[e.day] || 0) + dn;
+    if (n >= 1 && !firstDay.first) firstDay.first = e.day;
+    Object.keys(PTS_BADGE).forEach(b => { if (pts >= PTS_BADGE[b] && !firstDay[b]) firstDay[b] = e.day; });
+    if (perDay[e.day] >= 10 && !firstDay.decathlon) firstDay.decathlon = e.day;
+  });
+  const rh = db.settings.resetHour, ticks = es.filter(e => doneOf(e) > 0 && !isBackdated(topOf(db, e), rh)).sort((a, b) => (a.at < b.at ? -1 : 1)); // Q9: past-day ticks don't count
+  for (let i = 2; i < ticks.length && !firstDay.speed; i++) if (Date.parse(ticks[i].at) - Date.parse(ticks[i - 2].at) <= 3600000) firstDay.speed = ticks[i].day;
+  { // the complete-day streak walk (as completeStreak), noting the day a run first reaches 7 and 30
+    let cur = 0, d = es.length ? es[0].day : today;
+    for (; d <= today; d = addDays(d, 1)) {
+      if (isCompleteDay(db, d)) { cur++; if (cur >= 7 && !firstDay.week) firstDay.week = d; if (cur >= 30 && !firstDay.consistency) firstDay.consistency = d; continue; }
+      if (d === today || awayOn(db, d)) continue;
+      cur = 0;
+    }
+  }
+  const v = BADGES.map(([key, icon, name, desc]) => ({ key, icon, name, desc, earned: !!firstDay[key], day: firstDay[key] || null }));
+  Object.defineProperty(db, '_bs', { value: { k, v }, writable: true, configurable: true, enumerable: false });
+  return v;
+}
+function newBadges(db, today, now) { // badges earned now that weren't celebrated; a lost badge forgets it was shown, so earning it again celebrates again
+  const out = [];
+  badgeStatus(db, today).forEach(b => {
+    const id = 'badge:' + b.key, r = db.badges[id], shown = !!(r && live(r) && r.shown);
+    if (b.earned && !shown) { touch(db, 'badges', { id, key: b.key, shown: true, deletedAt: null }, now); out.push(b); }
+    else if (!b.earned && shown) touch(db, 'badges', { id, key: b.key, shown: false, deletedAt: null }, now);
+  });
+  return out;
+}
+const HS_LABELS = [['all', 'All-time'], ['year', 'Last 365 days'], ['d30', 'Last 30 days'], ['d7', 'Last 7 days']]; // biggest first (Q8); "This year" renamed (Isabella, Q7)
+function highScores(db, today) { // PTS-8: the best day's points with its tasks done; today left out; old daily-goal bonus points don't count
+  const by = {};
+  Object.values(db.entries).forEach(e => { if (!live(e) || e.day > today) return; const d = by[e.day] = by[e.day] || { points: 0, done: 0, day: e.day }; if (e.kind !== 'bonus') d.points += e.points || 0; d.done += doneOf(e); });
+  const days = Object.values(by).filter(d => d.day < today), best = from => days.filter(d => d.day >= from && d.points > 0).reduce((m, d) => (!m || d.points > m.points ? d : m), null);
+  return { all: best(''), year: best(addDays(today, -365)), d30: best(addDays(today, -30)), d7: best(addDays(today, -7)), today: by[today] || { points: 0, done: 0, day: today } };
+}
+function beatenRecord(db, today, now) { // the biggest record today beats, once per record per day; one "shown" record, replaced each day (old S2)
+  const h = highScores(db, today), rec = db.shows['hs:shown'], labels = rec && live(rec) && rec.day === today ? rec.labels.slice() : [];
+  const beat = HS_LABELS.filter(([k]) => h[k] && h.today.points > h[k].points && labels.indexOf(k) < 0);
+  if (!beat.length) return null;
+  touch(db, 'shows', { id: 'hs:shown', day: today, labels: labels.concat(beat.map(b => b[0])), deletedAt: null }, now);
+  return { label: beat[0][0], name: beat[0][1], old: h[beat[0][0]].points, now: h.today.points };
+}
+function levelOf(points) { // PTS-4: level L starts at 25·L·(L+1) XP, so each level needs 50 more than the one before
+  const p = Math.max(0, Math.floor(points || 0));
+  let L = Math.floor((Math.sqrt(1 + 4 * p / 25) - 1) / 2);
+  while (25 * (L + 1) * (L + 2) <= p) L++;
+  while (L > 0 && 25 * L * (L + 1) > p) L--;
+  const into = p - 25 * L * (L + 1), need = (L + 1) * 50;
+  return { level: L, into, need, pct: Math.floor(into / need * 100) };
+}
+function levelUp(db, now) { // only a level above the highest one celebrated (old B11)
+  const L = levelOf(lifetimePoints(db)), r = db.shows.lvl, top = r && live(r) ? r.level : 0;
+  if (L.level <= top) return null;
+  touch(db, 'shows', { id: 'lvl', level: L.level, deletedAt: null }, now);
+  return { level: L.level, need: L.need };
+}
+function seedBadges(db, today, now) { // ACH-8 (and C4): what the history already earned is marked seen, without popups
+  newBadges(db, today, now);
+  const L = levelOf(lifetimePoints(db)).level, r = db.shows.lvl; if (!r || !live(r) || r.level < L) touch(db, 'shows', { id: 'lvl', level: L, deletedAt: null }, now);
+  touch(db, 'shows', { id: 'daily:' + today, day: today, keys: dailyAchievements(db, today).filter(a => a.earned).map(a => a.key), deletedAt: null }, now);
+  const h = highScores(db, today); touch(db, 'shows', { id: 'hs:shown', day: today, labels: HS_LABELS.filter(([k]) => h[k] && h.today.points > h[k].points).map(x => x[0]), deletedAt: null }, now);
+  touch(db, 'shows', { id: 'seeded', at: iso(now), deletedAt: null }, now);
+}
+const needsSeed = db => !live(db.shows.seeded);
+function afterChange(db, today, now) { // A5: one check after each change, no timers (old S6); toasts and popups for the screen to show
+  const out = { toasts: [], popups: [] };
+  const id = 'daily:' + today, r = db.shows[id], seen = r && live(r) ? r.keys : [];
+  const fresh = dailyAchievements(db, today).filter(a => a.earned && seen.indexOf(a.key) < 0);
+  if (fresh.length) { touch(db, 'shows', { id, day: today, keys: seen.concat(fresh.map(a => a.key)), deletedAt: null }, now); fresh.forEach(a => out.toasts.push(a.icon + ' ' + a.name)); }
+  const hs = beatenRecord(db, today, now); if (hs) out.toasts.push('🏆 New high score! ' + hs.name + ': ' + hs.old + ' → ' + hs.now + ' pts');
+  const nb = newBadges(db, today, now); if (nb.length) out.popups.push({ kind: 'badge', badge: nb[0], more: nb.length - 1, list: nb });
+  const lv = levelUp(db, now); if (lv) out.popups.push(Object.assign({ kind: 'level' }, lv));
+  Object.values(db.shows).forEach(x => { if (live(x) && /^daily:/.test(x.id) && x.day < addDays(today, -7)) softDelete(db, 'shows', x.id, now); }); // MN-21: only the last week is kept
+  return out;
+}
+function deleteTech(db, id, now) { return live(db.techs[id]) ? softDelete(db, 'techs', id, now) : null; } // TECH-2: at once, with Undo; its uses go with it
+function deleteTechUse(db, id, now) { return live(db.techUses[id]) ? softDelete(db, 'techUses', id, now) : null; } // TECH-3
+
+// ---------------------------------------------------------------- History (history-prep H1-H4)
+const entrySeconds = e => { const s = e.seconds || 0, m = e.minutes || 0; return s >= 60 ? Math.max(s, m * 60) : m * 60 + s; }; // imported old entries can carry the whole time in seconds
+const fmtDuration = sec => fmtLong(sec);
+const doneOf = e => (e.kind === 'quick' ? 1 : e.kind === 'task' || e.kind === 'timer' ? e.done || 0 : 0);
+function childrenOf(db, sid, all) { return Object.values(db.entries).filter(k => k.sessionId === sid && (all || live(k))); } // creation order
+function historyRows(db, list, cat) { // a day's top-level entries as rows; a session's numbers are its (matching) lines' sums
+  const rows = [];
+  list.forEach(e => {
+    if (e.sessionId || e.kind === 'spent') return;
+    if (e.kind === 'session') {
+      const all = childrenOf(db, e.id), kids = all.filter(k => cat === 'all' || k.category === cat);
+      if (cat !== 'all' && !kids.length) return;
+      const src = all.length ? kids : [e];
+      rows.push({ id: e.id, kind: e.kind, entry: e, children: kids, points: src.reduce((s, k) => s + (k.points || 0), 0), seconds: src.reduce((s, k) => s + entrySeconds(k), 0), done: kids.reduce((s, k) => s + doneOf(k), 0) });
+      return;
+    }
+    if (cat !== 'all' && e.category !== cat) return;
+    rows.push({ id: e.id, kind: e.kind, entry: e, points: e.points || 0, seconds: entrySeconds(e), done: doneOf(e) });
+  });
+  rows.sort((a, b) => (a.entry.at < b.entry.at ? -1 : a.entry.at > b.entry.at ? 1 : 0)); // earliest first (Q2)
+  return rows;
+}
+function historyDay(db, day, cat) {
+  const rows = historyRows(db, Object.values(db.entries).filter(e => live(e) && e.day === day), cat || 'all');
+  return { day, rows, summary: { points: rows.reduce((s, r) => s + r.points, 0), done: rows.reduce((s, r) => s + r.done, 0), seconds: rows.reduce((s, r) => s + r.seconds, 0) } };
+}
+function historyMonth(db, y, m, cat) { // one item per day; level 0..4 follows POINTS against the month's best day (Q14)
+  const n = daysInMonth(y, m), first = dayKey(y, m, 1), last = dayKey(y, m, n), by = {};
+  Object.values(db.entries).forEach(e => { if (live(e) && !e.sessionId) { const k = e.day; if (k >= first && k <= last) (by[k] = by[k] || []).push(e); } });
+  const out = [];
+  for (let d = 1; d <= n; d++) {
+    const k = dayKey(y, m, d), rows = by[k] ? historyRows(db, by[k], cat || 'all') : [];
+    out.push({ day: k, points: rows.reduce((s, r) => s + r.points, 0), done: rows.reduce((s, r) => s + r.done, 0), complete: by[k] ? isCompleteDay(db, k) : false });
+  }
+  const top = Math.max(0, ...out.map(x => x.points));
+  out.forEach(x => { const lv = top && x.points > 0 ? Math.ceil(x.points / top * 4) : 0; x.level = Math.min(4, lv); });
+  return out;
+}
+function completeStreak(db, today, opts) { // HIST-2: complete days in a row; an unfinished today and an incomplete Away day are stepped over
+  const away = opts && opts.isAway || (d => awayOn(db, d)); // W2: Away days by default, so no screen can forget them
+  let first = today; Object.values(db.entries).forEach(e => { if (live(e) && e.day < first) first = e.day; });
+  let cur = 0, longest = 0;
+  for (let d = first; d <= today; d = addDays(d, 1)) {
+    const complete = isCompleteDay(db, d);
+    if (complete) { cur++; if (cur > longest) longest = cur; continue; }
+    if (d === today || away(d)) continue;
+    cur = 0;
+  }
+  return { current: cur, longest };
+}
+function deleteEntry(db, id, now) { // HIST-15/16: a session goes with its lines; the last line takes its session with it
+  const e = db.entries[id]; if (!e || !live(e)) return { ok: false };
+  if (e.kind === 'session') childrenOf(db, e.id).forEach(k => softDelete(db, 'entries', k.id, now));
+  softDelete(db, 'entries', id, now);
+  if (e.sessionId && db.entries[e.sessionId] && live(db.entries[e.sessionId]) && !childrenOf(db, e.sessionId).length) softDelete(db, 'entries', e.sessionId, now);
+  return { ok: true };
+}
+function restoreEntry(db, id, now) { // Recently deleted: a session comes back with the lines deleted with it, a line with its session
+  const e = db.entries[id]; if (!e || !e.deletedAt) return { ok: false };
+  const sid = e.kind === 'session' ? e.id : e.sessionId, s = sid && db.entries[sid];
+  if (s && s.deletedAt && (e.kind === 'session' || s.deletedAt === e.deletedAt)) {
+    const when = s.deletedAt; restore(db, 'entries', s.id, now);
+    childrenOf(db, s.id, true).filter(k => k.deletedAt === when).forEach(k => restore(db, 'entries', k.id, now));
+    if (e.kind !== 'session' && e.deletedAt) restore(db, 'entries', e.id, now);
+    return { ok: true };
+  }
+  return restore(db, 'entries', id, now);
 }
 function recentEntries(db, taskId, viewDay, n) { // task detail's recent entries, newest first by day then time
   return Object.values(db.entries).filter(e => live(e) && e.taskId === taskId && e.day <= viewDay)
@@ -997,9 +1471,9 @@ function todayList(db, day) {
   const out = auto.concat(added), ord = id => (dayEditOf(db, day, id) || {}).order;
   if (out.some(id => ord(id) != null)) { // PLAN-26: a hand reorder of the day's list; tasks it doesn't cover keep their place after it
     const placed = out.filter(id => ord(id) != null).sort((a, b) => ord(a) - ord(b));
-    return { main: placed.concat(out.filter(id => ord(id) == null)), also };
+    return { main: placed.concat(out.filter(id => ord(id) == null)), also: awayOn(db, day) ? [] : also };
   }
-  return { main: out, also };
+  return { main: out, also: awayOn(db, day) ? [] : also }; // W4 (AWAY-9, PLAN-42): no "Also available" on an Away day; a due one-time task stays in the main list
 }
 /** MR-37: a task added by hand on an earlier day carries over each day until it's done (on a day before this one) or
  *  removed. Returns that "add" record, or null. `list` holds the task's add / remove records up to `day`. */
@@ -1063,7 +1537,8 @@ function moveToPlan(db, fromId, toId, taskId, day, now) {
 }
 /** PLAN-33..36: complete when everything in that day's main list is done that day; an empty list never is.
  *  A finished day's list comes from its snapshot (PLAN-35), plus any hand edits made to it afterwards. */
-function isCompleteDay(db, day) {
+function isCompleteDay(db, day) { return planDone(db, day) && dayRatings(db, day).all; } // MX-4: and the metrics check-in
+function planDone(db, day) { // Plan complete (Q5): everything in that day's What's on today done; no metrics check-in
   const snap = db.snaps['daysnap:' + day];
   let ids = snap && live(snap) ? snap.members.slice() : todayList(db, day).main;
   if (snap && live(snap)) Object.values(db.dayEdits).forEach(e => {
@@ -1119,7 +1594,8 @@ function todayRow(db, day, id) { // done by the day's goal when it has one, othe
 function todayView(db, day) { // "What's on today" in the same shape, plus "Also available"
   const L = todayList(db, day), row = id => todayRow(db, day, id);
   const rows = L.main.map(row).filter(r => !(r.done && (dayEditOf(db, day, r.taskId) || {}).hidden)); // PLD-5: cleared done rows are not drawn
-  return { rows, also: L.also.map(row), done: rows.filter(x => x.done).length, total: rows.length };
+  const ck = dayRatings(db, day); // MX-4: the metrics check-in, not a task row (PLAN-12)
+  return { rows, also: L.also.map(row), done: rows.filter(x => x.done).length, total: rows.length, checkin: ck.total ? { rated: ck.rated, total: ck.total, done: ck.all } : null };
 }
 /** PLAN-29: Clear done / Clear all. Repeating plans hide the rows until the next refill; one-off plans remove them
  *  (kept 7 days in Recently cleared, PLAN-30); "What's on today" takes them out for that day. */
@@ -1178,7 +1654,7 @@ function timerStart(f, nowMs) { // f: {mode:'stopwatch'|'pomo', taskId, name, ra
   const mode = f.mode === 'pomo' ? 'pomo' : 'stopwatch';
   const rate = f.rate && +f.rate.amount > 0 && +f.rate.per > 0 ? { amount: +f.rate.amount, per: +f.rate.per } : null;
   const work = Math.max(1, Math.round(+f.work || 25)), brk = Math.max(1, Math.round(+f.brk || 5));
-  return { v: 1, mode, taskId: f.taskId || null, name: String(f.name || '').trim(), rate, startedAt: nowMs, paused: false,
+  return { v: 1, mode, taskId: f.taskId || null, name: String(f.name || '').trim(), rate, startedAt: nowMs, paused: false, ptsOverride: f.ptsOverride == null || f.ptsOverride === '' ? null : Math.max(0, Math.round(+f.ptsOverride) || 0),
     segs: [{ start: nowMs, end: null, phase: 'work' }],
     pomo: mode === 'pomo' ? { work, brk, phase: 'work', len: work, phaseStart: nowMs } : null };
 }
@@ -1242,7 +1718,7 @@ function timerFinish(db, st, o, now) {
   const nowMs = +now, t = timerTotals(st, nowMs), task = st.taskId && live(db.tasks[st.taskId]) ? db.tasks[st.taskId] : null;
   const done = task && task.type !== 'evergreen' && o.done ? 1 : 0;
   const count = task && task.log === 'count' ? Math.max(0, Math.floor(+o.count || 0)) : 0;
-  if (t.workSec < 1 && !done && !count) return { ok: false, reason: 'empty', workSec: t.workSec };
+  if (t.workSec < 1 && !done && !count && st.ptsOverride == null) return { ok: false, reason: 'empty', workSec: t.workSec };
   const carry = st.rate ? (db.meta.pointsCarry || 0) + timerRatePoints(st, nowMs) : 0, ratePts = Math.floor(carry + 1e-9);
   if (st.rate) db.meta.pointsCarry = Math.round((carry - ratePts) * 1e6) / 1e6;
   const fixed = done && task.points && task.points.mode === 'fixed' ? +task.points.fixed || 0 : 0;
@@ -1251,11 +1727,27 @@ function timerFinish(db, st, o, now) {
     kind: 'timer', day: dayFor(new Date(st.startedAt), db.settings.resetHour), taskId: task ? task.id : null,
     name: task ? task.name : st.name || 'Timer', category: task ? task.category : null, taskType: task ? task.type : null,
     minutes: Math.floor(t.workSec / 60) || null, seconds: t.workSec % 60 || null, count: count || null, unit: count ? task.unit : null,
-    points: ratePts + fixed + countPts, done, rate: st.rate ? st.rate.amount + '/' + st.rate.per : null,
+    points: st.ptsOverride != null ? st.ptsOverride : ratePts + fixed + countPts, done, // MR-58: a number she typed wins
+    ptsSet: st.ptsOverride != null || null, // W3-A1: only a number she typed is "set by you"
+    rate: st.rate ? st.rate.amount + '/' + st.rate.per : null, // TMR-19 (was lost behind the comment above it)
     pomo: st.pomo ? st.pomo.work + '/' + st.pomo.brk : null, workSeconds: st.pomo ? t.workSec : null, breakSeconds: st.pomo ? t.breakSec : null
   }, now);
   return { ok: true, entry: e, workSec: t.workSec, breakSec: t.breakSec, points: e.points };
 }
+// MR-58 (Isabella): a timer's points follow the task's own points rule (the card's and calculator's pointsFor) from the time so far,
+// live; a number she types (ptsOverride) wins for that session until she goes back to automatic.
+// W3-A1: a session earns a task's fixed points only with "Yes, done!" (TMR-9), so its worth while running leaves them out;
+// doneBonus is what "Yes, done!" adds on top (never for an evergreen task, which a timer never completes).
+function taskWorth(task, v) { return task && !(task.points && task.points.mode === 'fixed') ? pointsFor(task, v || {}) : 0; }
+function doneBonus(task) { return task && task.type !== 'evergreen' && task.points && task.points.mode === 'fixed' ? Math.max(0, +task.points.fixed || 0) : 0; }
+function timerAutoPoints(db, st, nowMs) {
+  const task = st.taskId && live(db.tasks[st.taskId]) ? db.tasks[st.taskId] : null;
+  if (st.rate) return Math.floor(timerRatePoints(st, nowMs) + 1e-9);
+  return taskWorth(task, { minutes: Math.floor(timerTotals(st, nowMs).workSec / 60), count: 0 });
+}
+function timerPoints(db, st, nowMs) { return st.ptsOverride != null ? st.ptsOverride : timerAutoPoints(db, st, nowMs); }
+function timerSetPoints(st, v) { const s = clone(st); s.ptsOverride = v == null || v === '' ? null : Math.max(0, Math.round(+v) || 0); return s; }
+function planTimerSetPoints(st, id, v) { const s = clone(st); if (s.plan && s.plan.items[id]) s.plan.items[id].ptsOverride = v == null || v === '' ? null : Math.max(0, Math.round(+v) || 0); return s; }
 function fmtClock(sec) { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60, p = n => String(n).padStart(2, '0'); return (h ? h + ':' + p(m) : m) + ':' + p(s); }
 function fmtLong(sec) { // TMR-10: "1 hour 25 minutes", never "85 minutes"
   const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60, pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
@@ -1289,13 +1781,18 @@ function planItemRaw(task, it) { // rate points with their fraction: from the se
 }
 function planItemPoints(task, it) { // shown while running: whole rate points so far, plus fixed points once done
   if (!task) return 0;
+  if (it && it.ptsOverride != null) return it.ptsOverride; // MR-58
   const p = task.points || {};
   if (p.mode === 'fixed') return it.done ? +p.fixed || 0 : 0;
   return Math.floor(planItemRaw(task, it) + 1e-9);
 }
 function planBank(st, nowMs) { // the current task's time goes onto its own row
   const s = clone(st), w = timerTotals(st, nowMs).workSec;
-  if (s.plan.cur) s.plan.items[s.plan.cur].sec += Math.max(0, w - s.plan.curFrom);
+  if (s.plan.cur) {
+    const it = s.plan.items[s.plan.cur], add = Math.max(0, w - s.plan.curFrom);
+    if (add > 0 && it.firstMs == null) it.firstMs = nowMs - add * 1000; // Q4: when this task first got work; never overwritten
+    it.sec += add;
+  }
   s.plan.curFrom = w;
   return s;
 }
@@ -1340,10 +1837,11 @@ function planTimerFinish(db, st, now) {
   let carry = db.meta.pointsCarry || 0, rated = false; // PTS-7: fractions carry over, row by row and to the next session
   const out = rows.map(x => {
     let pts = 0;
-    if ((x.task.points || {}).mode === 'rate') { const v = planItemRaw(x.task, x.it) + carry; pts = Math.floor(v + 1e-9); carry = v - pts; rated = true; }
+    if (x.it.ptsOverride != null) pts = x.it.ptsOverride; // MR-58: her own number for this task
+    else if ((x.task.points || {}).mode === 'rate') { const v = planItemRaw(x.task, x.it) + carry; pts = Math.floor(v + 1e-9); carry = v - pts; rated = true; }
     else pts = planItemPoints(x.task, x.it);
     makeEntry(db, { kind: 'task', day, sessionId: sess.id, taskId: x.id, name: x.task.name, category: x.task.category, taskType: x.task.type,
-      minutes: Math.floor(x.it.sec / 60) || null, seconds: x.it.sec % 60 || null, count: x.it.count || null, unit: x.it.count ? x.task.unit : null, points: pts, done: x.it.done }, now);
+      minutes: Math.floor(x.it.sec / 60) || null, seconds: x.it.sec % 60 || null, count: x.it.count || null, unit: x.it.count ? x.task.unit : null, points: pts, done: x.it.done, workedAt: x.it.firstMs != null ? iso(new Date(x.it.firstMs)) : null }, now);
     return { taskId: x.id, name: x.task.name, sec: x.it.sec, count: x.it.count, done: x.it.done, points: pts };
   });
   if (rated) db.meta.pointsCarry = Math.round(carry * 1e6) / 1e6;
@@ -1468,6 +1966,7 @@ function topLevelEntries(db) { return Object.values(db.entries).filter(e => live
 function previewImport(text, opts) {
   let old;
   try { old = JSON.parse(text); } catch (e) { return { ok: false, error: "❌ This file can't be read" }; }
+  if (old && old.app === 'done-beta' && Array.isArray(old.rows)) return previewBackupFile(old, opts); // K2: a full backup from Beta itself
   if (!old || typeof old !== 'object' || !Array.isArray(old.tasks) || !Array.isArray(old.pointsHistory)) return { ok: false, error: "❌ This file can't be read" };
   let db;
   try { db = convertOld(old, opts); } catch (e) { return { ok: false, error: "❌ This file can't be read" }; }
@@ -1477,18 +1976,81 @@ function previewImport(text, opts) {
   return { ok: true, db, preview: { tasks: Object.values(db.tasks).filter(live).length, entries: rows.length, metrics: db.legacy.pending.metrics.length, plans: Object.values(db.plans).filter(live).length, firstDay, lastDay, lastUsed: lastAt } };
 }
 
+// ---------------------------------------------------------------- export (sync-prep K2, E1, E2; EXP-1..4, Q5-Q9)
+/** Q5: a full backup she can import again. Only the records: no device settings (the theme) and nothing secret. */
+function backupFile(db) { return { app: 'done-beta', version: VERSION, exportedAt: iso(new Date()), rows: allRows(db) }; }
+function previewBackupFile(f, opts) {
+  let db;
+  try { db = fromRows(f.rows, opts && opts.deviceId); } catch (e) { return { ok: false, error: "❌ This file can't be read" }; }
+  db.epoch = rid('ep'); db._unsaved = {}; db.meta.dirty = {}; // a new dataset, like an import (sync uploads it whole)
+  const rows = topLevelEntries(db); let firstDay = '', lastDay = '', lastAt = '';
+  rows.forEach(e => { if (!firstDay || e.day < firstDay) firstDay = e.day; if (e.day > lastDay) lastDay = e.day; if (e.at > lastAt) lastAt = e.at; });
+  return { ok: true, db, kind: 'beta', preview: { tasks: Object.values(db.tasks).filter(live).length, entries: rows.length, metrics: Object.values(db.metrics).filter(live).length, plans: Object.values(db.plans).filter(live).length, firstDay, lastDay, lastUsed: lastAt } };
+}
+const EXPORT_COLS = ['Date', 'Time', 'Task', 'Category', 'Type', 'Minutes', 'Seconds', 'Count', 'Unit', 'Points', 'Done', 'Note'];
+function exportEntries(db, from, to) { // everything logged in the range, a plan session through its task lines; earliest first
+  return Object.values(db.entries).filter(e => live(e) && e.day >= from && e.day <= to && e.kind !== 'session' && e.kind !== 'spent')
+    .sort((a, b) => (a.day !== b.day ? (a.day < b.day ? -1 : 1) : (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)));
+}
+function anonymiser() { const seen = {}; let n = 0; return key => seen[key] || (seen[key] = 'Task ' + (++n)); } // the same task always the same number
+function exportRows(db, from, to, opts) { // E1, Q6, Q9: names and categories are in unless she hides them for sharing
+  const o = opts || {}, anon = anonymiser();
+  return exportEntries(db, from, to).map(e => {
+    const sec = entrySeconds(e), d = new Date(Date.parse(e.at) + (e.tz || 0) * 60000), t = db.tasks[e.taskId];
+    return { Date: e.day, Time: pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()), Task: o.hideNames ? anon(e.taskId || 'q:' + e.name) : e.name || (t && t.name) || '',
+      Category: o.hideCategories || !e.category ? '' : CAT_LABEL[e.category] || e.category, Type: e.kind === 'quick' ? 'Quick Log' : e.kind === 'timer' ? 'Timer' : e.kind === 'bonus' ? 'Bonus' : TYPE_LABEL[e.taskType] || '',
+      Minutes: sec ? Math.floor(sec / 60) : '', Seconds: sec % 60 || '', Count: e.count || '', Unit: e.count ? e.unit || '' : '', Points: e.points || 0, Done: doneOf(e) || '', Note: o.hideNames ? '' : e.note || '' }; // a note can name the task, so it goes with the names
+  });
+}
+function toCsv(rows) { // UTF-8 with BOM, CRLF, every cell quoted; a cell that a spreadsheet would run as a formula starts with ' (OWASP)
+  const cols = rows.length ? Object.keys(rows[0]) : EXPORT_COLS;
+  const cell = v => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  return '\uFEFF' + [cols.map(cell).join(',')].concat(rows.map(r => cols.map(c => cell(r[c])).join(','))).join('\r\n') + '\r\n';
+}
+const REPORT_PARTS = ['totals', 'streaks', 'top', 'cats', 'calendar', 'notes'];
+function reportModel(db, from, to, opts) { // E2: what the printable report shows; the numbers are History's own (HIST-*)
+  const o = opts || {}, inc = k => (o.include ? o.include.indexOf(k) >= 0 : k !== 'notes'), anon = anonymiser(), m = { from, to };
+  let points = 0, done = 0, seconds = 0, days = 0;
+  for (let d = from; d <= to; d = addDays(d, 1)) { const s = historyDay(db, d, 'all').summary; points += s.points; done += s.done; seconds += s.seconds; if (s.points || s.done || s.seconds) days++; }
+  if (inc('totals')) m.totals = { points, done, seconds, days };
+  if (inc('streaks')) { const k = completeStreak(db, to); m.streaks = { current: k.current, longest: k.longest }; }
+  const es = exportEntries(db, from, to);
+  if (inc('top')) {
+    const by = {}; es.forEach(e => { const k = e.taskId || 'q:' + e.name, x = by[k] = by[k] || { key: k, name: e.name || '', points: 0, done: 0, seconds: 0 }; x.points += e.points || 0; x.done += doneOf(e); x.seconds += entrySeconds(e); });
+    m.top = Object.values(by).sort((a, b) => b.points - a.points || b.done - a.done || b.seconds - a.seconds).slice(0, 10).map(x => ({ name: o.hideNames ? anon(x.key) : x.name, points: x.points, done: x.done, seconds: x.seconds }));
+  }
+  if (inc('cats') && !o.hideCategories) {
+    const t = {}; CATS.forEach(c => { t[c] = 0; }); es.forEach(e => { if (t[e.category] != null) t[e.category] += e.points || 0; });
+    const pc = pcts100(CATS.map(c => t[c])); m.cats = CATS.map((c, i) => ({ cat: c, label: CAT_LABEL[c], points: t[c], pct: pc[i] })); // W4-A2
+  }
+  if (inc('calendar')) {
+    m.months = []; const f = parseDay(from), l = parseDay(to);
+    for (let y = f.y, mo = f.m; y < l.y || (y === l.y && mo <= l.m); mo === 12 ? (y++, mo = 1) : mo++) m.months.push({ y, m: mo, lead: monthLead(db, y, mo), days: historyMonth(db, y, mo, 'all').map(x => ({ day: x.day, points: x.points, complete: x.complete, level: x.level, out: x.day < from || x.day > to })) });
+  }
+  if (inc('notes') && !o.hideNames) m.notes = es.filter(e => e.note).map(e => ({ day: e.day, name: e.name || '', note: e.note }));
+  return m;
+}
+
 const api = {
   VERSION, APP_NAME, STORAGE, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
   esc, rid, iso, clone,
-  dayKey, parseDay, addDays, daysBetween, weekday, weekStart, periodStart, periodEnd, daysInMonth, dayFor, nextResetMoment, fromFakeZ, restoreViewDay,
-  fmtDay, fmtMonthDay, pickerLabel, relDay, fmtMinutes, MONTH_LONG,
+  dayKey, parseDay, addDays, daysBetween, weekday, weekStart, monthLead, weekLetters, periodStart, periodEnd, daysInMonth, dayFor, nextResetMoment, fromFakeZ, restoreViewDay,
+  fmtDay, fmtMonthDay, pickerLabel, relDay, fmtMinutes, fmtSecs, pcts100, MONTH_LONG,
   newDb, live, touch, update, transact, undo, softDelete, restore, recentlyDeleted, purgeOld,
   takeUnsaved, putBackUnsaved, allRows, fromRows, serialize, deserialize, headerRow,
   groupKey, ensureGroup, groupInfo, groupsList,
   normTask, currentGoal, goalFor, withGoal, addTask, editTask, orderBetween, reorder, setGroup, sortedBy,
   pointsFor, hasPoints, makeEntry, contributions, valueOf, lifetimePoints, tasksDoneOn, index,
   hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, recentValues, investedMinutes,
-  logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, editEntry, recentEntries,
+  logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, editEntry, EDIT_REASONS, recentEntries,
+  FACES, FACE_WORDS, metricsList, convertMetrics, addMetric, renameMetric, moveMetric, archiveMetric, unarchiveMetric, deleteMetric, metricsOn, ratingOf, setRating, clearRating, dayRatings,
+  metricStats, faceOf, trend, metricMonth, pairsFor, pearson, strengthOf, linkSentence, strongestLinks,
+  insRule, insightsAverage, byWeekday, byCategory, localHour, isBackdated, byTimeBlock, BLOCKS, convertTechs, techsList, addTechUse, addTech, deleteTech, deleteTechUse,
+  backupFile, EXPORT_COLS, exportRows, toCsv, REPORT_PARTS, reportModel,
+  THEMES, CAT_COLORS_BY_THEME, THEME_LABELS, seasonalTheme, resolveTheme, themeVars,
+  awayOn, activeAway, nextAway, startAway, changeAway, endAway, cancelAway, awayCounts, welcomeDue, markWelcomed, taskStreak,
+  DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, needsSeed, afterChange, softDelete,
+  entrySeconds, fmtDuration, childrenOf, historyDay, historyMonth, completeStreak, deleteEntry, restoreEntry,
   recurInfo, stepCycleStart, stepsState, toggleStep, addStep, renameStep, removeStep, moveStep,
   BACKUPS_KEPT, backupOf, backupBefore, backupDue, pruneBackups, backupToDropForSpace, restoreBackup,
   applyChip, matchTask, buildTasksView,
@@ -1496,7 +2058,7 @@ const api = {
   isOldMarker, convertOld, previewImport, topLevelEntries,
   plansList, planActiveOn, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
   todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, moveToPlan, recentlyCleared, putBack, todayView,
-  timerStart, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
+  timerStart, taskWorth, doneBonus, timerAutoPoints, timerPoints, timerSetPoints, planTimerSetPoints, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
   setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, clearPlan, dayDone
 };
 root.DoneCore = api;
