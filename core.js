@@ -4,8 +4,8 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.5'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
-const APP_NAME = 'Done! Beta';
+const VERSION = '0.1.6'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
+const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
   idbName: 'dbeta-db',          // IndexedDB database
@@ -300,10 +300,15 @@ function normTask(f) {
   t.steps = (t.steps || []).filter(s => s && String(s.text || '').trim()).map(s => ({ id: s.id || rid('st'), text: String(s.text).trim() }));
   if (t.log !== 'count') t.unit = '';
   if (t.log === 'done' && t.points.mode === 'rate') t.points = { mode: 'none', fixed: 0, amount: 0, per: 0 };
+  // H (Dec 2): "Add to What's on today automatically". null = the type's own rule; true / false only when she chose
+  // the other way. One-time tasks keep their due-date rule (DUE-3). Old data has no field and reads as null.
+  t.autoToday = t.type !== 'one-time' && typeof t.autoToday === 'boolean' && t.autoToday !== autoTodayDefault(t.type) ? t.autoToday : null;
   const g = currentGoal(t);
   if (g && t.type === 'one-time' && g.period !== 'total') t.goals = [];
   return t;
 }
+const autoTodayDefault = type => type === 'daily' || type === 'recurring'; // daily every day, recurring when due; evergreen never
+function autoTodayOf(t) { return t.type === 'one-time' ? null : typeof t.autoToday === 'boolean' ? t.autoToday : autoTodayDefault(t.type); }
 function currentGoal(t) { return t.goals && t.goals.length ? t.goals[t.goals.length - 1] : null; }
 function goalFor(t, day) { // the goal version in force on a day (DET-24)
   let v = null;
@@ -528,6 +533,10 @@ function recurPlain(task, cs, day, created) { // created: the day the task was m
 }
 function dueAtStart(db, task, day) { // for the day snapshot: was it on that day's list when the day began?
   if (task.archived || !live(task) || hasMark(db, task.id, day, 'skip') || hasMark(db, task.id, day, 'hide')) return false;
+  if (task.type !== 'one-time' && typeof task.autoToday === 'boolean') { // H: her own choice for this task; adding or removing by hand still works
+    if (!task.autoToday) return false;
+    if (task.type === 'evergreen') return true; // every day, like a daily task
+  }
   if (task.type === 'daily') return true;
   const before = contributions(db, task.id, addDays(day, -1));
   if (task.type === 'one-time') // DUE-3: due tomorrow, due today and overdue join the main list
@@ -888,8 +897,8 @@ function insightsAverage(db, today, mode) { // the last 7 full days (yesterday b
 }
 function byWeekday(db, today, mode) {
   const order = db.settings.weekStart === 'sun' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0], sums = {}, days = {};
-  Object.values(db.entries).forEach(e => { if (live(e) && e.day <= today) { const w = weekday(e.day); (days[w] = days[w] || new Set()).add(e.day); } });
-  insEntries(db).forEach(e => { if (e.day <= today) { const w = weekday(e.day); sums[w] = (sums[w] || 0) + insVal(e, mode); } });
+  // WB-11 (Isabella): a weekday counts only from the entries Insights reads; one with no such data has no average (grey, never the worst)
+  insEntries(db).forEach(e => { if (e.day <= today) { const w = weekday(e.day); (days[w] = days[w] || new Set()).add(e.day); sums[w] = (sums[w] || 0) + insVal(e, mode); } });
   const out = order.map(wd => ({ wd, avg: days[wd] ? Math.round((sums[wd] || 0) / days[wd].size * 10) / 10 : null })), have = out.filter(x => x.avg != null);
   return { days: out, best: have.length >= 2 ? have.reduce((m, x) => (x.avg > m.avg ? x : m)).wd : null, worst: have.length >= 2 ? have.reduce((m, x) => (x.avg < m.avg ? x : m)).wd : null };
 }
@@ -1058,7 +1067,14 @@ function dailyCounts(db, today) { // Q3: "Earned N times", over every day with e
 }
 const BADGES = [['first', '🌱', 'First Task', 'Complete your first task'], ['week', '🔥', 'Week Warrior', '7 complete days in a row'], ['speed', '⚡', 'Speed Demon', '3 tasks in 1 hour'],
   ['century', '💯', 'Century Club', 'Earn 100 points'], ['rising', '⭐', 'Rising Star', 'Earn 500 points'], ['summit', '🏔️', 'Summiteer', 'Earn 1,000 points'], ['rocket', '🚀', 'Rocket', 'Earn 2,000 points'],
-  ['legend', '👑', 'Legend', 'Earn 5,000 points'], ['diamond', '💎', 'Diamond', 'Earn 10,000 points'], ['decathlon', '🔟', 'Decathlon', '10 tasks in one day'], ['consistency', '📅', 'Consistency', '30 complete days in a row']];
+  ['legend', '👑', 'Legend', 'Earn 5,000 points'], ['diamond', '💎', 'Diamond', 'Earn 10,000 points'], ['decathlon', '🔟', 'Decathlon', '10 tasks in one day'], ['consistency', '📅', 'Consistency', '30 complete days in a row'],
+  // Dec 2 (BADGE-IDEAS.md; Isabella: all 12, with the drafted numbers)
+  ['fortnight', '🗓️', 'Fortnight', '14 complete days in a row'], ['fullmoon', '🌕', 'Full Moon', '60 complete days in a row'], ['centurion', '💯', 'Centurion', '100 complete days in total'],
+  ['tomato', '🍅', 'Tomato Farmer', '25 Pomodoro work phases'], ['deepwork', '⏳', 'Deep Work', '10 hours of timer time'], ['marathon', '🏃', 'Marathon', 'One timer session of 2 hours or more'],
+  ['planmaster', '📋', 'Plan Master', 'What\'s on today fully ticked on 10 days'], ['allrounder', '🌈', 'All-Rounder', 'Clean sweep on 7 days'], ['selfaware', '📈', 'Self-Aware', 'All metrics rated on 30 days'],
+  ['goalgetter', '🎯', 'Goal Getter', '10 weekly or monthly goals met'], ['earlybird', '🌅', 'Early Bird', 'Early start on 20 days'], ['rested', '🏖️', 'Well Rested', 'A complete day on the first day back from Away']];
+const BADGES_DEC2 = ['fortnight', 'fullmoon', 'centurion', 'tomato', 'deepwork', 'marathon', 'planmaster', 'allrounder', 'selfaware', 'goalgetter', 'earlybird', 'rested'];
+const DAILY_BADGE = { plan: ['planmaster', 10], sweep: ['allrounder', 7], checkin: ['selfaware', 30], early: ['earlybird', 20] }; // counted over her whole history (ACH-8)
 const PTS_BADGE = { century: 100, rising: 500, summit: 1000, rocket: 2000, legend: 5000, diamond: 10000 };
 function badgeStatus(db, today) { // Q1: always worked out from the history, so deleting what earned a badge loses it
   const k = db.meta.clock + '|' + today; if (db._bs && db._bs.k === k) return db._bs.v;
@@ -1073,13 +1089,54 @@ function badgeStatus(db, today) { // Q1: always worked out from the history, so 
   const rh = db.settings.resetHour, ticks = es.filter(e => doneOf(e) > 0 && !isBackdated(topOf(db, e), rh)).sort((a, b) => (a.at < b.at ? -1 : 1)); // Q9: past-day ticks don't count
   for (let i = 2; i < ticks.length && !firstDay.speed; i++) if (Date.parse(ticks[i].at) - Date.parse(ticks[i - 2].at) <= 3600000) firstDay.speed = ticks[i].day;
   { // the complete-day streak walk (as completeStreak), noting the day a run first reaches 7 and 30
-    let cur = 0, d = es.length ? es[0].day : today;
+    let cur = 0, total = 0, d = es.length ? es[0].day : today;
+    const at = (key, n, v) => { if (v >= n && !firstDay[key]) firstDay[key] = d; };
     for (; d <= today; d = addDays(d, 1)) {
-      if (isCompleteDay(db, d)) { cur++; if (cur >= 7 && !firstDay.week) firstDay.week = d; if (cur >= 30 && !firstDay.consistency) firstDay.consistency = d; continue; }
+      if (isCompleteDay(db, d)) { cur++; total++; at('week', 7, cur); at('consistency', 30, cur); at('fortnight', 14, cur); at('fullmoon', 60, cur); at('centurion', 100, total); continue; }
       if (d === today || awayOn(db, d)) continue;
       cur = 0;
     }
   }
+  { // Dec 2 timer badges, from the saved timer seconds (the same seconds as "Focused hour"; typed time doesn't count)
+    let work = 0, tomatoes = 0;
+    es.forEach(e => {
+      const sec = e.kind === 'session' ? e.workSeconds || 0 : e.kind === 'timer' ? (e.workSeconds != null ? e.workSeconds : entrySeconds(e)) : 0;
+      if (!(sec > 0)) return;
+      work += sec; if (work >= 36000 && !firstDay.deepwork) firstDay.deepwork = e.day;
+      if (sec >= 7200 && !firstDay.marathon) firstDay.marathon = e.day;
+      // shortcut: work phases are not stored, so a Pomodoro entry counts its work seconds in whole work lengths; store phase ends if this proves off
+      const len = e.pomo ? +String(e.pomo).split('/')[0] : 0;
+      if (len > 0) { tomatoes += Math.floor(sec / (len * 60)); if (tomatoes >= 25 && !firstDay.tomato) firstDay.tomato = e.day; }
+    });
+  }
+  { // Dec 2 badges built on the daily achievements: every day with entries or ratings
+    const days = new Set(es.map(e => e.day)); Object.values(db.ratings || {}).forEach(r => { if (live(r) && r.day <= today) days.add(r.day); });
+    const n = {};
+    [...days].sort().forEach(d => dailyAchievements(db, d).forEach(a => {
+      const b = DAILY_BADGE[a.key]; if (!a.earned || !b) return;
+      n[a.key] = (n[a.key] || 0) + 1; if (n[a.key] >= b[1] && !firstDay[b[0]]) firstDay[b[0]] = d;
+    }));
+  }
+  { // Goal Getter: a weekly or monthly goal reached within its period (the goal in force when the period started)
+    const met = [], ws = db.settings.weekStart;
+    Object.values(db.tasks).forEach(t => {
+      if (!live(t)) return;
+      const cs = contributions(db, t.id, today).filter(c => !c.live).sort((a, b) => (a.day !== b.day ? (a.day < b.day ? -1 : 1) : (a.at < b.at ? -1 : 1)));
+      if (!cs.length) return;
+      ['week', 'month'].forEach(P => {
+        for (let p = periodStart(P, cs[0].day, ws), guard = 3000; p <= today && guard-- > 0; p = addDays(periodEnd(P, p, ws), 1)) {
+          const v = goalFor(t, p); if (!v || v.period !== P || !(v.target > 0)) continue;
+          const end = periodEnd(P, p, ws); let sum = 0;
+          for (const c of cs) { if (c.day < p) continue; if (c.day > end) break; sum += valueOf(t, [c]); if (sum >= v.target) { met.push(c.day); break; } }
+        }
+      });
+    });
+    met.sort(); if (met.length >= 10) firstDay.goalgetter = met[9];
+  }
+  awaysLive(db).forEach(a => { // Well Rested: a complete day on the first day back from an Away trip
+    const back = addDays(a.to, 1);
+    if (back <= today && !awayOn(db, back) && isCompleteDay(db, back) && (!firstDay.rested || back < firstDay.rested)) firstDay.rested = back;
+  });
   const v = BADGES.map(([key, icon, name, desc]) => ({ key, icon, name, desc, earned: !!firstDay[key], day: firstDay[key] || null }));
   Object.defineProperty(db, '_bs', { value: { k, v }, writable: true, configurable: true, enumerable: false });
   return v;
@@ -1121,7 +1178,16 @@ function levelUp(db, now) { // only a level above the highest one celebrated (ol
   touch(db, 'shows', { id: 'lvl', level: L.level, deletedAt: null }, now);
   return { level: L.level, need: L.need };
 }
+/** ACH-8 for the Dec 2 badges: once, on an app that was already seeded before they existed, what her history already
+ *  earned is marked seen without popups. Returns true when it wrote. */
+function seedDec2Badges(db, today, now) {
+  if (live(db.shows['seeded:dec2'])) return false;
+  badgeStatus(db, today).forEach(b => { if (b.earned && BADGES_DEC2.indexOf(b.key) >= 0) touch(db, 'badges', { id: 'badge:' + b.key, key: b.key, shown: true, deletedAt: null }, now); });
+  touch(db, 'shows', { id: 'seeded:dec2', at: iso(now), deletedAt: null }, now);
+  return true;
+}
 function seedBadges(db, today, now) { // ACH-8 (and C4): what the history already earned is marked seen, without popups
+  seedDec2Badges(db, today, now);
   newBadges(db, today, now);
   const L = levelOf(lifetimePoints(db)).level, r = db.shows.lvl; if (!r || !live(r) || r.level < L) touch(db, 'shows', { id: 'lvl', level: L, deletedAt: null }, now);
   touch(db, 'shows', { id: 'daily:' + today, day: today, keys: dailyAchievements(db, today).filter(a => a.earned).map(a => a.key), deletedAt: null }, now);
@@ -1131,6 +1197,7 @@ function seedBadges(db, today, now) { // ACH-8 (and C4): what the history alread
 const needsSeed = db => !live(db.shows.seeded);
 function afterChange(db, today, now) { // A5: one check after each change, no timers (old S6); toasts and popups for the screen to show
   const out = { toasts: [], popups: [] };
+  seedDec2Badges(db, today, now); // normally done on load (prepareDb); a no-op once seeded
   const id = 'daily:' + today, r = db.shows[id], seen = r && live(r) ? r.keys : [];
   const fresh = dailyAchievements(db, today).filter(a => a.earned && seen.indexOf(a.key) < 0);
   if (fresh.length) { touch(db, 'shows', { id, day: today, keys: seen.concat(fresh.map(a => a.key)), deletedAt: null }, now); fresh.forEach(a => out.toasts.push(a.icon + ' ' + a.name)); }
@@ -1457,17 +1524,24 @@ function todayList(db, day) {
   Object.values(db.dayEdits).forEach(x => { if (live(x) && x.day <= day && (x.op === 'add' || x.op === 'remove')) (edits[x.taskId] = edits[x.taskId] || []).push(x); });
   tasks.forEach(t => {
     const e = dayEditOf(db, day, t.id), due = dueAtStart(db, t, day);
-    if (e && e.op === 'remove') { if (due) also.push(t.id); return; } // MR-37: an autofilled task taken out moves to "Also available" for the day; a hand-added one leaves
-    const c = e && e.op === 'add' ? e : !due && carriedAdd(db, t, day, edits[t.id]);
+    if (e && e.op === 'remove') { // P-BUG-3 (Isabella, replaces MR-37's "a hand-added one leaves"): any task taken out of today goes to "Also available" for the day, so it can be added back
+      if (!(t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(day, -1))))) also.push(t.id);
+      return;
+    }
+    const c = e && e.op === 'add' ? e : !due && carriedAdd(db, t, day, edits[t.id]); // MR-37 (restored, P-BUG-5): a hand-added task stays every day until done
     if (c) hand[t.id] = c.at;
     if (due || c) { main.push(t.id); return; }
     if (t.type !== 'one-time') return;
     const before = contributions(db, t.id, addDays(day, -1));
     if (oneTimeFinished(t, before) || (t.sleepUntil && t.sleepUntil > day) || hasMark(db, t.id, day, 'skip') || hasMark(db, t.id, day, 'hide')) return;
+    if (lastDayEdit(edits[t.id], day) === 'remove') return; // P-BUG-5: removed on an earlier day, it stays out of "Also available" until she adds it again
     also.push(t.id); // PLAN-39
   });
   // hand-added tasks go after the automatic ones, in the order they were added
   const auto = main.filter(id => !hand[id]), added = main.filter(id => hand[id]).sort((a, b) => (hand[a] < hand[b] ? -1 : 1));
+  // WB-20: "Also available" in her own order (alsoOrder on the task, kept and synced like plan order); tasks never moved keep their place after it
+  const ao = id => db.tasks[id].alsoOrder;
+  if (also.some(id => ao(id) != null)) also.splice(0, also.length, ...also.filter(id => ao(id) != null).sort((a, b) => ao(a) - ao(b)), ...also.filter(id => ao(id) == null));
   const out = auto.concat(added), ord = id => (dayEditOf(db, day, id) || {}).order;
   if (out.some(id => ord(id) != null)) { // PLAN-26: a hand reorder of the day's list; tasks it doesn't cover keep their place after it
     const placed = out.filter(id => ord(id) != null).sort((a, b) => ord(a) - ord(b));
@@ -1483,6 +1557,11 @@ function carriedAdd(db, t, day, list) {
   if (!last || last.op !== 'add') return null;
   for (let d = last.day; d < day; d = addDays(d, 1)) if (dayDone(db, t, d)) return null;
   return last;
+}
+/** P-BUG-5: the op ('add' / 'remove') of a task's latest add or remove record on a day before `day`, or null. */
+function lastDayEdit(list, day) {
+  const recs = (list || []).filter(x => x.day < day).sort((a, b) => (a.day < b.day ? 1 : -1));
+  return recs.length ? recs[0].op : null;
 }
 function setDayEdit(db, day, taskId, op, now) {
   if (!live(db.tasks[taskId])) return null;
@@ -1520,6 +1599,18 @@ function todayMove(db, day, taskId, beforeTaskId, now) {
     if (e) update(db, 'dayEdits', e.id, { order }, now);
     else touch(db, 'dayEdits', { id: day + '|' + id, day, taskId: id, op: 'order', order, at: iso(now), deletedAt: null }, now);
   });
+  return { ok: true };
+}
+/** WB-20: move a task in that day's "Also available" before another (or to the end). The order is stored on the tasks
+ *  (alsoOrder), so it is kept for later days and synced; writes only the tasks whose position changed. */
+function alsoMove(db, day, taskId, beforeTaskId, now) {
+  const rest = todayList(db, day).also;
+  if (rest.indexOf(taskId) < 0) return null;
+  rest.splice(rest.indexOf(taskId), 1);
+  const i = beforeTaskId ? rest.indexOf(beforeTaskId) : rest.length;
+  if (i < 0) return null;
+  rest.splice(i, 0, taskId); // WB-20
+  rest.forEach((id, k) => { const order = (k + 1) * 1000; if (db.tasks[id].alsoOrder !== order) update(db, 'tasks', id, { alsoOrder: order }, now); });
   return { ok: true };
 }
 /** PLAN-27 "Move to": from one list to another. 'today' is "What's on today" (for that day only), 'also' its Also-available list
@@ -1572,6 +1663,11 @@ function planView(db, planId, day) {
     const cs = contributions(db, t.id, day, start);
     let done, current = null;
     if (r.planGoal) { current = valueOf(t, cs); done = current >= r.planGoal.target; } // PLAN-21/22: this plan only
+    else if (t.type === 'daily') done = start <= day && dayDone(db, t, day);
+    else if (t.type === 'recurring') { // P-BUG-2: ticked only by a completion in its current due period (every N days, or since its latest chosen weekday)
+      const rp = recurPlain(t, contributions(db, t.id, day), day, createdDayOf(db, t));
+      done = start <= day && !rp.never && !rp.due;
+    } // P-BUG-1 (Isabella): a daily task's tick is for that day only, in every plan (a one-off plan's window kept yesterday's tick)
     else { done = false; for (let d = start; d <= day && !done; d = addDays(d, 1)) done = dayDone(db, t, d); }
     rows.push({ taskId: t.id, done, goal: r.planGoal, current, start });
   });
@@ -1713,22 +1809,31 @@ function timerRatePoints(st, nowMs) { // points so far from the rate, with fract
 }
 /** Stop: one timer entry on the day the session started (TMR-19, TMR-20). o.done = "Yes, done!" (TMR-8, TMR-9: one completion,
  *  plus the task's fixed points; evergreen never), o.count for a count task (TMR-7). Rate-point fractions carry over (PTS-7). */
+/** Timer points 6 (Isabella, Dec 2): a session whose points are a Points number (the task's fixed points, or one she typed)
+ *  earns them only "when done", so even an evergreen task gets the "Yes, done!" question then (it used to be skipped, so an
+ *  evergreen fixed-points task could never earn its points from a timer). */
+function timerEarnsWhenDone(task, st) { return !!task && (st.ptsOverride != null || (!st.rate && !!task.points && task.points.mode === 'fixed' && +task.points.fixed > 0)); }
+function timerAsksDone(task, st) { return !!task && (task.type !== 'evergreen' || timerEarnsWhenDone(task, st)); }
 function timerFinish(db, st, o, now) {
   o = o || {};
   const nowMs = +now, t = timerTotals(st, nowMs), task = st.taskId && live(db.tasks[st.taskId]) ? db.tasks[st.taskId] : null;
-  const done = task && task.type !== 'evergreen' && o.done ? 1 : 0;
+  const done = task && timerAsksDone(task, st) && o.done ? 1 : 0;
   const count = task && task.log === 'count' ? Math.max(0, Math.floor(+o.count || 0)) : 0;
   if (t.workSec < 1 && !done && !count && st.ptsOverride == null) return { ok: false, reason: 'empty', workSec: t.workSec };
-  const carry = st.rate ? (db.meta.pointsCarry || 0) + timerRatePoints(st, nowMs) : 0, ratePts = Math.floor(carry + 1e-9);
-  if (st.rate) db.meta.pointsCarry = Math.round((carry - ratePts) * 1e6) / 1e6;
-  const fixed = done && task.points && task.points.mode === 'fixed' ? +task.points.fixed || 0 : 0;
+  // Timer points 4 (Isabella, Dec 2, replaces PTS-7's carry for timers): what the screen shows is what she gets if she stops
+  // then: whole rate points from this session's seconds, rounded down the same way for the screen and the save, no hidden carry
+  const ratePts = st.rate ? Math.floor(timerRatePoints(st, nowMs) + 1e-9) : 0;
+  // Timer points 3 (Isabella, Dec 2): a fixed-points task timed on Points rate earns the rate only, never rate plus fixed
+  const fixed = done && !st.rate && task.points && task.points.mode === 'fixed' ? +task.points.fixed || 0 : 0; // evergreen too (Timer points 6)
   const countPts = count && task.points && task.points.mode === 'rate' ? pointsFor(task, { count }) : 0;
   const e = makeEntry(db, {
     kind: 'timer', day: dayFor(new Date(st.startedAt), db.settings.resetHour), taskId: task ? task.id : null,
     name: task ? task.name : st.name || 'Timer', category: task ? task.category : null, taskType: task ? task.type : null,
     minutes: Math.floor(t.workSec / 60) || null, seconds: t.workSec % 60 || null, count: count || null, unit: count ? task.unit : null,
-    points: st.ptsOverride != null ? st.ptsOverride : ratePts + fixed + countPts, done, // MR-58: a number she typed wins
-    ptsSet: st.ptsOverride != null || null, // W3-A1: only a number she typed is "set by you"
+    // MR-58: a number she typed wins. Timer points 5 (Isabella, Dec 2): a Points number is earned "when done": "Not yet" gives 0
+    // (a timer with no task has no done question, so its number counts on Stop); a rate keeps what the time earned
+    points: st.ptsOverride != null ? (done || !task ? st.ptsOverride : 0) : ratePts + fixed + countPts, done,
+    ptsSet: (st.ptsOverride != null && !!(done || !task)) || null, // W3-A1: only a number she typed is "set by you"
     rate: st.rate ? st.rate.amount + '/' + st.rate.per : null, // TMR-19 (was lost behind the comment above it)
     pomo: st.pomo ? st.pomo.work + '/' + st.pomo.brk : null, workSeconds: st.pomo ? t.workSec : null, breakSeconds: st.pomo ? t.breakSec : null
   }, now);
@@ -1739,11 +1844,9 @@ function timerFinish(db, st, o, now) {
 // W3-A1: a session earns a task's fixed points only with "Yes, done!" (TMR-9), so its worth while running leaves them out;
 // doneBonus is what "Yes, done!" adds on top (never for an evergreen task, which a timer never completes).
 function taskWorth(task, v) { return task && !(task.points && task.points.mode === 'fixed') ? pointsFor(task, v || {}) : 0; }
-function doneBonus(task) { return task && task.type !== 'evergreen' && task.points && task.points.mode === 'fixed' ? Math.max(0, +task.points.fixed || 0) : 0; }
-function timerAutoPoints(db, st, nowMs) {
-  const task = st.taskId && live(db.tasks[st.taskId]) ? db.tasks[st.taskId] : null;
-  if (st.rate) return Math.floor(timerRatePoints(st, nowMs) + 1e-9);
-  return taskWorth(task, { minutes: Math.floor(timerTotals(st, nowMs).workSec / 60), count: 0 });
+function doneBonus(task) { return task && task.points && task.points.mode === 'fixed' ? Math.max(0, +task.points.fixed || 0) : 0; } // Timer points 6: evergreen too
+function timerAutoPoints(db, st, nowMs) { // Timer points 4: exactly the rate points timerFinish saves (only the timer's own rate earns from time)
+  return st.rate ? Math.floor(timerRatePoints(st, nowMs) + 1e-9) : 0;
 }
 function timerPoints(db, st, nowMs) { return st.ptsOverride != null ? st.ptsOverride : timerAutoPoints(db, st, nowMs); }
 function timerSetPoints(st, v) { const s = clone(st); s.ptsOverride = v == null || v === '' ? null : Math.max(0, Math.round(+v) || 0); return s; }
@@ -1834,17 +1937,13 @@ function planTimerFinish(db, st, now) {
   if (t.workSec < 1 && !rows.some(x => x.it.done || x.it.count)) return { ok: false, reason: 'empty', workSec: t.workSec };
   const sess = makeEntry(db, { kind: 'session', day, name: s.name, minutes: Math.floor(t.workSec / 60) || null, seconds: t.workSec % 60 || null,
     pomo: s.pomo ? s.pomo.work + '/' + s.pomo.brk : null, workSeconds: t.workSec, breakSeconds: s.pomo ? t.breakSec : null, points: 0 }, now);
-  let carry = db.meta.pointsCarry || 0, rated = false; // PTS-7: fractions carry over, row by row and to the next session
   const out = rows.map(x => {
-    let pts = 0;
-    if (x.it.ptsOverride != null) pts = x.it.ptsOverride; // MR-58: her own number for this task
-    else if ((x.task.points || {}).mode === 'rate') { const v = planItemRaw(x.task, x.it) + carry; pts = Math.floor(v + 1e-9); carry = v - pts; rated = true; }
-    else pts = planItemPoints(x.task, x.it);
+    // Timer points 4 (Isabella, Dec 2): each task saves exactly the "+N pts" its line showed (planItemPoints), no carried fractions
+    const pts = planItemPoints(x.task, x.it);
     makeEntry(db, { kind: 'task', day, sessionId: sess.id, taskId: x.id, name: x.task.name, category: x.task.category, taskType: x.task.type,
       minutes: Math.floor(x.it.sec / 60) || null, seconds: x.it.sec % 60 || null, count: x.it.count || null, unit: x.it.count ? x.task.unit : null, points: pts, done: x.it.done, workedAt: x.it.firstMs != null ? iso(new Date(x.it.firstMs)) : null }, now);
     return { taskId: x.id, name: x.task.name, sec: x.it.sec, count: x.it.count, done: x.it.done, points: pts };
   });
-  if (rated) db.meta.pointsCarry = Math.round(carry * 1e6) / 1e6;
   return { ok: true, session: sess, rows: out, workSec: t.workSec, breakSec: t.breakSec, done: out.filter(x => x.done).length, points: out.reduce((a, x) => a + x.points, 0) };
 }
 
@@ -2049,7 +2148,7 @@ const api = {
   backupFile, EXPORT_COLS, exportRows, toCsv, REPORT_PARTS, reportModel,
   THEMES, CAT_COLORS_BY_THEME, THEME_LABELS, seasonalTheme, resolveTheme, themeVars,
   awayOn, activeAway, nextAway, startAway, changeAway, endAway, cancelAway, awayCounts, welcomeDue, markWelcomed, taskStreak,
-  DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, needsSeed, afterChange, softDelete,
+  DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, seedDec2Badges, timerEarnsWhenDone, timerAsksDone, autoTodayOf, autoTodayDefault, BADGES_DEC2, needsSeed, afterChange, softDelete,
   entrySeconds, fmtDuration, childrenOf, historyDay, historyMonth, completeStreak, deleteEntry, restoreEntry,
   recurInfo, stepCycleStart, stepsState, toggleStep, addStep, renameStep, removeStep, moveStep,
   BACKUPS_KEPT, backupOf, backupBefore, backupDue, pruneBackups, backupToDropForSpace, restoreBackup,
@@ -2057,7 +2156,7 @@ const api = {
   gestureStart, gestureMove, gestureHold, gestureEnd, HOLD_MS,
   isOldMarker, convertOld, previewImport, topLevelEntries,
   plansList, planActiveOn, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
-  todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, moveToPlan, recentlyCleared, putBack, todayView,
+  todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, alsoMove, moveToPlan, recentlyCleared, putBack, todayView,
   timerStart, taskWorth, doneBonus, timerAutoPoints, timerPoints, timerSetPoints, planTimerSetPoints, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
   setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, clearPlan, dayDone
 };

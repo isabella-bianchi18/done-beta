@@ -160,7 +160,46 @@ function toast(msg, o) {
   };
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.innerHTML = ''; }, o.undo || o.action ? 10000 : 4000); // NAV-8
+  watchToasts();
 }
+/** Dec 2 (tester's qa-walk): a toast never covers a tappable control. It shows in its usual place unless a button, field
+ *  or link is under it there; then it moves to the nearest free gap on the screen. It is checked again while it shows, as
+ *  the page scrolls or redraws. With a popup open only the popup's controls count (the page is behind the backdrop). */
+let toastWatch = 0, toastTop = null;
+const TOAST_CTL = 'button, input, select, textarea, a';
+function watchToasts() {
+  placeToasts();
+  if (!toastWatch) toastWatch = setInterval(placeToasts, 200);
+}
+function placeToasts() {
+  const el = $('toasts'), pills = [...el.querySelectorAll('.toast')];
+  if (!pills.length) { el.style.top = el.style.bottom = el.style.marginLeft = ''; el.classList.remove('docked'); toastTop = null; clearInterval(toastWatch); toastWatch = 0; return; }
+  const sh = $('sheet'), open = sh.style.display === 'block', clip = open ? sh.getBoundingClientRect() : null;
+  const ctl = [...(open ? sh : document).querySelectorAll(TOAST_CTL)].filter(b => !b.closest('#toasts') && (open || !b.closest('#nav, #sheet'))).map(b => {
+    let r = b.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return null;
+    const cs = getComputedStyle(b); if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) return null;
+    if (clip) { r = { left: Math.max(r.left, clip.left), right: Math.min(r.right, clip.right), top: Math.max(r.top, clip.top), bottom: Math.min(r.bottom, clip.bottom) }; if (r.right <= r.left || r.bottom <= r.top) return null; }
+    return r;
+  }).filter(Boolean);
+  el.style.top = el.style.bottom = el.style.marginLeft = ''; el.classList.remove('docked'); // measure the usual place
+  const home = el.getBoundingClientRect().top, ps = [el.getBoundingClientRect()]; // the whole stack of toasts (the container is as wide as they are)
+  const top0 = Math.min(...ps.map(p => p.top)), bot0 = Math.max(...ps.map(p => p.bottom));
+  const nav = document.querySelector('nav'), floor = (nav && !open ? nav.getBoundingClientRect().top : window.innerHeight) - 4;
+  const lo = 8 - top0, hi = floor - bot0; // how far the pills may move up (negative) or down
+  const p0 = ps[0], vw = document.documentElement.clientWidth, dxs = [0, vw - 6 - p0.right, 6 - p0.left].filter((x, i, a) => a.indexOf(x) === i); // centred, then right, then left
+  const cover = (dx, dy) => { let a = 0; ps.forEach(p => ctl.forEach(r => { const ox = Math.min(p.right + dx, r.right) - Math.max(p.left + dx, r.left), oy = Math.min(p.bottom + dy, r.bottom) - Math.max(p.top + dy, r.top); if (ox > 0 && oy > 0) a += ox * oy; })); return a; };
+  const tries = toastTop ? [toastTop] : []; // stay put while that place is still free
+  const dys = [0]; for (let s = 8; s < window.innerHeight; s += 8) dys.push(-s, s);
+  dys.forEach(dy => dxs.forEach(dx => tries.push({ dx, dy: dy + home })));
+  let best = null, bestA = Infinity;
+  for (const t of tries) { const dy = t.dy - home; if (dy < lo || dy > Math.max(hi, 0)) continue; const a = cover(t.dx, dy); if (a < bestA) { best = t; bestA = a; } if (a === 0) break; }
+  // nowhere free (a phone screen full of ✓ buttons): it docks just above the tabs on the tab bar's own colour, so the
+  // buttons under it are hidden like those scrolled under the tab bar and none shows through for a mistaken tap
+  if (bestA > 0 && !open && nav) { el.classList.add('docked'); el.style.bottom = Math.max(0, window.innerHeight - nav.getBoundingClientRect().top) + 'px'; toastTop = null; return; }
+  if (best && (best.dx || best.dy !== home)) { toastTop = best; el.style.top = best.dy + 'px'; el.style.bottom = 'auto'; el.style.marginLeft = best.dx + 'px'; } else { toastTop = null; el.style.marginLeft = ''; }
+}
+window.addEventListener('scroll', () => { if (toastWatch) requestAnimationFrame(placeToasts); }, { passive: true });
+window.addEventListener('resize', () => { if (toastWatch) requestAnimationFrame(placeToasts); });
 function buzz() { if (navigator.vibrate) navigator.vibrate(15); }
 
 // ---------------------------------------------------------------- themes, confetti and sounds (sync-prep T1/T2; THM-1..5, SET-2, SET-8)
@@ -221,6 +260,12 @@ const PIECES = { // the old app's confetti per theme: [count, make(cv), draw(cx,
   halloween: [16, cv => ({ x: rnd(0, cv.width), y: rnd(-220, -20), vy: rnd(1, 2.4), ds: rnd(0.015, 0.045), dp: rnd(0, 6.3), da: rnd(1.5, 3.5), fl: rnd(0, 6.3), fs: rnd(0.15, 0.4), s: rnd(10, 20) }),
     (cx, p) => { p.fl += p.fs; const w = Math.sin(p.fl); cx.fillStyle = 'rgba(30,20,40,0.85)'; cx.beginPath(); cx.ellipse(0, 0, p.s * 0.12, p.s * 0.18, 0, 0, Math.PI * 2); cx.fill();
       [-1, 1].forEach(sd => { cx.beginPath(); cx.moveTo(0, 0); cx.quadraticCurveTo(sd * p.s * 0.4, -p.s * 0.3 * w - p.s * 0.1, sd * p.s * 0.55, p.s * 0.1 * w); cx.quadraticCurveTo(sd * p.s * 0.3, p.s * 0.15, 0, p.s * 0.05); cx.closePath(); cx.fill(); }); }],
+  // WB-16 (Isabella): the old app's Halloween candy corn, which alternates with the bats on each celebration
+  halloweenCandy: [28, cv => ({ x: rnd(0, cv.width), y: -10, vx: rnd(-2.5, 2.5), vy: rnd(1.6, 4.4), s: rnd(7, 15), r: rnd(0, 360), rv: rnd(-4, 4), g: 0.12 }),
+    (cx, p) => { const s = p.s;
+      cx.fillStyle = '#fef9c3'; cx.beginPath(); cx.moveTo(0, -s / 2); cx.lineTo(s / 3, -s / 6); cx.lineTo(-s / 3, -s / 6); cx.closePath(); cx.fill();
+      cx.fillStyle = '#f97316'; cx.beginPath(); cx.moveTo(-s / 3, -s / 6); cx.lineTo(s / 3, -s / 6); cx.lineTo(s * 0.4, s / 6); cx.lineTo(-s * 0.4, s / 6); cx.closePath(); cx.fill();
+      cx.fillStyle = '#fde047'; cx.beginPath(); cx.moveTo(-s * 0.4, s / 6); cx.lineTo(s * 0.4, s / 6); cx.lineTo(s / 2, s / 2); cx.lineTo(-s / 2, s / 2); cx.closePath(); cx.fill(); }],
   birthday: [16, cv => ({ x: rnd(0, cv.width), y: cv.height + rnd(20, 100), vy: -rnd(2.2, 4), ds: rnd(0.008, 0.028), dp: rnd(0, 6.3), da: rnd(0.6, 2.1), c: pick(['#ec4899', '#a855f7', '#3b82f6', '#fbbf24', '#22c55e']), s: rnd(14, 24), up: true }),
     (cx, p) => { cx.beginPath(); cx.ellipse(0, 0, p.s * 0.55, p.s * 0.7, 0, 0, Math.PI * 2); cx.fill(); cx.fillStyle = 'rgba(255,255,255,0.3)'; cx.beginPath(); cx.ellipse(-p.s * 0.15, -p.s * 0.25, p.s * 0.15, p.s * 0.22, 0, 0, Math.PI * 2); cx.fill();
       cx.strokeStyle = 'rgba(100,100,100,0.5)'; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(0, p.s * 0.78); cx.lineTo(0, p.s * 0.78 + 16); cx.stroke(); }]
@@ -229,6 +274,8 @@ function confetti(name, small) { // THM-4: a smaller burst (half the pieces) for
   let cv = $('confetti'); if (!cv) { cv = document.createElement('canvas'); cv.id = 'confetti'; cv.setAttribute('aria-hidden', 'true'); document.body.appendChild(cv); }
   const cx = cv.getContext && cv.getContext('2d'); if (!cx) return;
   cv.width = innerWidth; cv.height = innerHeight;
+  if (name === 'halloween') { S.halloweenTurn = (S.halloweenTurn || 0) + 1; if (S.halloweenTurn % 2 === 0) name = 'halloweenCandy'; } // WB-16: bats, then candy corn, in turn (as the old app did)
+  S.confettiKind = name; // read by the page check
   const [n, make, draw] = PIECES[name] || PIECES.default, ps = Array.from({ length: Math.max(6, Math.round(n * (small ? 0.5 : 1))) }, () => make(cv)), run = S.confettiRun = (S.confettiRun || 0) + 1;
   S.confettiPlayed = (S.confettiPlayed || 0) + 1; // read by the page check
   (function frame() {
@@ -268,17 +315,68 @@ function renderHeader() {
   const lp = C.lifetimePoints(S.db), lv = C.levelOf(lp); // PTS-4, Q14: "Lv.12" and a thin bar under the title
   $('pts').textContent = '✨ ' + lp;
   let lb = $('lvbar'); if (!lb) { lb = document.createElement('div'); lb.id = 'lvbar'; lb.className = 'lvbar'; $('pts').parentNode.after(lb); }
-  lb.innerHTML = '<span>Lv.' + lv.level + '</span><i><b style="width:' + lv.pct + '%"></b></i><small>' + lv.into + '/' + lv.need + ' XP</small>';
+  lb.innerHTML = '<span>Lv.' + lv.level + '</span><i><b style="width:' + lv.pct + '%"></b></i><small>' + lv.into + '/' + lv.need + '</small>';
   const t = today(), d = S.viewDay;
-  $('daypicker').innerHTML = '<button data-day="-1" aria-label="Previous day">◀</button><span>' + esc(C.pickerLabel(d, t)) + '</span><button data-day="1" aria-label="Next day" ' + (d >= t ? 'disabled' : '') + '>▶</button>';
+  // WB-2 (Isabella): the day picker shows only where the day changes something: Plan, Tasks and Metrics. Elsewhere it is hidden
+  // (History picks its day on the calendar; timers always work on today), and the chosen day is kept for when she comes back.
+  $('daypicker').hidden = !(S.tab === 'plan' || S.tab === 'tasks' || (S.tab === 'more' && S.more === 'metrics'));
+  // Dec 2 (Isabella): on a past day "↩ Today" sits in this row in place of the "Today ·" prefix; the row is the same height either way,
+  // so nothing above or below it moves and nothing is covered (there is no separate past-day banner any more)
+  $('daypicker').innerHTML = '<button data-day="-1" aria-label="Previous day">◀</button><span class="dlab">' +
+    // I (Dec 2): tapping the date opens a small calendar to jump to any past day, with a month / year grid
+    (d === t ? '<button type="button" class="djump" data-jump aria-label="Pick a day">' + esc(C.pickerLabel(d, t)) + '</button>' : '<button type="button" class="dtoday" data-back-today aria-label="Back to today">↩ Today</button><span class="dsep">·</span><button type="button" class="dday djump" data-jump aria-label="Pick a day">' + esc(C.pickerLabel(d, t).replace(/^(Yesterday|Today) · /, '')) + '</button>') +
+    '</span><button data-day="1" aria-label="Next day" ' + (d >= t ? 'disabled' : '') + '>▶</button>';
 }
 function renderBanners() {
   let h = '';
   if (S.saveError) h += '<div class="banner err">' + S.saveError + '</div>';
   const aw = C.activeAway(S.db, today()); // AWAY-12, Q-23: on every main screen, above the past-day banner
   if (aw) h += '<div class="banner away"><button class="lnkb" data-awayopen>🏖 Away until ' + esc(shortDay(aw.to)) + '</button> · <button class="lnkb" data-awayend>End now</button></div>';
-  if (S.viewDay !== today()) h += '<div class="banner past">Viewing ' + esc(C.fmtDay(S.viewDay, today())) + ' · <button data-back-today>Back to today</button></div>';
   $('banners').innerHTML = h;
+
+}
+/** I (Dec 2, Isabella): jump to a date far back without many taps. 'day' (the day picker): a month calendar, its title opens
+ *  a month / year grid. 'month' (History's month title): the month / year grid, picking a month shows it. Future days and
+ *  months are greyed out, as the day picker can't go forward. */
+function openJump(mode) {
+  const td = today(), ty = +td.slice(0, 4), tm = +td.slice(5, 7), ws = S.db.settings.weekStart, p2 = n => String(n).padStart(2, '0');
+  const base = mode === 'month' ? S.hmonth || S.viewDay : S.viewDay, by = +base.slice(0, 4), bm = +base.slice(5, 7);
+  const J = { y: by, m: bm, view: mode === 'month' ? 'months' : 'days' };
+  const draw = () => {
+    let h;
+    if (J.view === 'months') {
+      h = '<div class="mhead jhead"><button type="button" class="opt" data-jy="-1" aria-label="Previous year">◀</button><b>' + J.y + '</b><button type="button" class="opt" data-jy="1" aria-label="Next year"' + (J.y >= ty ? ' disabled' : '') + '>▶</button></div>' +
+        '<div class="jmonths">' + C.MONTH_LONG.map((n, i) => '<button type="button" class="opt jm' + (J.y === by && i + 1 === bm ? ' on' : '') + '" data-jm="' + (i + 1) + '"' + (J.y * 12 + i + 1 > ty * 12 + tm ? ' disabled' : '') + '>' + n.slice(0, 3) + '</button>').join('') + '</div>';
+    } else {
+      const first = J.y + '-' + p2(J.m) + '-01', lead = ws === 'sun' ? C.weekday(first) : (C.weekday(first) + 6) % 7, dim = new Date(J.y, J.m, 0).getDate();
+      const heads = (ws === 'sun' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0]).map(i => '<span class="jwd">' + WDS[i].slice(0, 2) + '</span>').join('');
+      let cells = ''; for (let i = 0; i < lead; i++) cells += '<span></span>';
+      for (let n = 1; n <= dim; n++) { const k = J.y + '-' + p2(J.m) + '-' + p2(n); cells += '<button type="button" class="jd' + (k === S.viewDay ? ' on' : '') + (k === td ? ' now' : '') + '" data-jd="' + k + '"' + (k > td ? ' disabled' : '') + '>' + n + '</button>'; }
+      for (let i = lead + dim; i < 42; i++) cells += '<span class="jblank"></span>'; // Dec 2 (Isabella): always 6 week rows, so the popup never changes size and the arrows stay put
+      h = '<div class="mhead jhead"><button type="button" class="opt" data-jmo="-1" aria-label="Previous month">◀</button><button type="button" class="jtitle" data-jview aria-label="Pick a month and year"><b>' + C.MONTH_LONG[J.m - 1] + ' ' + J.y + '</b> ▾</button>' +
+        '<button type="button" class="opt" data-jmo="1" aria-label="Next month"' + (J.y * 12 + J.m >= ty * 12 + tm ? ' disabled' : '') + '>▶</button></div><div class="jgrid">' + heads + cells + '</div>';
+    }
+    $('jbox').innerHTML = h;
+  };
+  openSheet('<h3>' + (mode === 'month' ? 'Go to a month' : 'Go to a day') + '</h3><div id="jbox"></div><div class="btns"><button type="button" class="sec" data-jclose>Close</button>' +
+    (mode === 'day' ? '<button type="button" class="sec" data-jtoday>Today</button>' : '') + '</div>');
+  $('sheet').classList.add('jsheet');
+  { const v = J.view; J.view = 'days'; draw(); $('jbox').style.height = $('jbox').offsetHeight + 'px'; J.view = v; } // the month / year grid takes the same space
+  draw();
+  $('sheet').onclick = e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    if (b.dataset.jy) { J.y += +b.dataset.jy; return draw(); }
+    if (b.dataset.jmo) { const k = J.y * 12 + J.m - 1 + +b.dataset.jmo; J.y = Math.floor(k / 12); J.m = k % 12 + 1; return draw(); }
+    if ('jview' in b.dataset) { J.view = 'months'; return draw(); }
+    if (b.dataset.jm) {
+      J.m = +b.dataset.jm;
+      if (mode === 'month') { closeSheet(); S.hmonth = J.y + '-' + p2(J.m) + '-01'; S.hSel = false; return renderHistory(); } // HIST-1: a new month clears the selection
+      J.view = 'days'; return draw();
+    }
+    if (b.dataset.jd) { closeSheet(); return setViewDay(b.dataset.jd); }
+    if ('jtoday' in b.dataset) { closeSheet(); return setViewDay(today()); }
+    if ('jclose' in b.dataset) closeSheet();
+  };
 }
 function setViewDay(d) {
   const t = today();
@@ -301,6 +399,7 @@ function render() {
   else if (S.tab === 'more') renderMore();
   else if (S.tab === 'history') renderHistory(); // HX-5
   renderTimerBar();
+  if (toastWatch) placeToasts(); // the page just changed under a showing toast
 }
 
 // ---------------------------------------------------------------- History tab (HX-5, history-prep H5; HIST-1..9, 17, 18)
@@ -356,8 +455,9 @@ function renderHistory() {
   });
   const cats = [['all', 'All', ''], ...C.CATS.map(k => [k, C.CAT_LABEL[k], CAT_ICON[k] + ' '])];
   let h = '<div class="hstreak">🔥 Current: <b>' + sk.current + '</b> · 🏆 Longest: <b>' + sk.longest + '</b></div>' +
-    '<div class="mhead hmonth"><button class="opt" data-hmonth="' + prevM + '" aria-label="Previous month">◀</button><b>' + C.MONTH_LONG[mp.m - 1] + ' ' + mp.y + '</b><button class="opt" ' + (canNext ? 'data-hmonth="' + nextM + '"' : 'disabled') + ' aria-label="Next month">▶</button></div>' +
-    '<div class="fcard hcal"><div class="hgrid">' + cal + '</div><div class="hkey"><span><i class="lv3"></i>more points</span><span><i class="comp"></i>complete day</span></div></div>' +
+    '<div class="mhead hmonth"><button class="opt" data-hmonth="' + prevM + '" aria-label="Previous month">◀</button><button type="button" class="hmtitle" data-hjump aria-label="Pick a month"><b>' + C.MONTH_LONG[mp.m - 1] + ' ' + mp.y + '</b> ▾</button><button class="opt" ' + (canNext ? 'data-hmonth="' + nextM + '"' : 'disabled') + ' aria-label="Next month">▶</button></div>' +
+    '<div class="fcard hcal"><div class="hgrid">' + cal + '</div><div class="hkey">' + /* Dec 2 (Isabella): no colour key under the calendar; the row keeps only "Today" */
+      '<button type="button" class="opt htoday" data-htoday' + (vd === td && S.hmonth === td.slice(0, 8) + '01' ? ' disabled' : '') + '>Today</button></div></div>' + // WB-3: the quick way back, now that History has no day picker
     '<div class="prow4 hcats">' + cats.map(([k, l, i]) => '<button class="chip' + (cat === k ? ' on' : '') + (k !== 'all' ? ' c-' + k : '') + '" data-hcat="' + k + '"><b>' + i + esc(l) + '</b></button>').join('') + '</div>';
   if (sel) {
     const d = C.historyDay(S.db, sel, cat), stepsBy = {};
@@ -424,7 +524,7 @@ function renderPlan() {
     '<button class="ptab pnew" data-pnew aria-label="New plan">＋</button></div>';
   const v = viewOf(S.ptab), shown = planRowsShown(v), plan = S.ptab === 'today' ? null : S.db.plans[S.ptab];
   const n = shown.rows.filter(r => r.done).length, pct = shown.rows.length ? Math.round(n / shown.rows.length * 100) : 0;
-  h += '<section class="pcard" id="planlist" data-plan="' + esc(S.ptab) + '"><div class="phead"><h3>' + esc(plan ? plan.name : "What's on today") + '</h3>' +
+  h += '<section class="pcard" id="planlist" data-plan="' + esc(S.ptab) + '"><div class="phead"><h3>' + esc(plan ? plan.name : S.viewDay === today() ? "What's on today" : 'What was on ' + C.fmtDay(S.viewDay, today())) + '</h3>' + // WB-4
     '<button class="pmenu" data-pmenu aria-label="Plan menu">⋯</button>' + (v.rows.some(r => !r.done) ? '<button class="prun" data-prun aria-label="Run this plan in a timer">▶</button>' : '') +
     '<div class="pmeta">' + esc(planLabel(plan)) + ' · ' + n + '/' + shown.rows.length + ' done' +
       (plan && !C.planActiveOn(plan, day) ? '<span class="poffnote"> · next run ' + WDS[C.weekday(C.nextActiveDay(plan, day))] + ', nothing ticked yet</span>' : '') + '</div></div>' + // MR-47
@@ -567,11 +667,7 @@ function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (ev
     '<button class="sec wide" data-pm="share">🤖 Share plan with AI</button>' + // MR-52
     '<button class="sec wide" data-pm="clear-done">✔️ Clear done</button><button class="sec wide" data-pm="clear-all">🧹 Clear all</button>' +
     '<button class="sec wide" data-pm="cleared">🕘 Recently cleared</button>' +
-    '<button class="sec wide" data-pm="add">➕ Add tasks</button>' + // MR-56: What's on today has it too, in the same place (hand-added tasks carry over, MR-37)
-    (p ? '' : (() => { const td = today(), a = C.activeAway(S.db, td), nx = !a && C.nextAway(S.db, td); // AWAY-11, Q-21: on What's on today only; it replaces Skip All (AWAY-7)
-      return a ? '<button class="sec wide" data-pm="away">🏖 Away until ' + esc(shortDay(a.to)) + ' · change</button><button class="sec wide" data-pm="away-end">🏁 End Away now</button>'
-        : nx ? '<button class="sec wide" data-pm="away">🏖 Away ' + esc(shortDay(nx.from)) + '–' + esc(shortDay(nx.to)) + ' (planned)</button><button class="sec wide" data-pm="away-cancel">✖️ Cancel the planned trip</button>'
-        : '<button class="sec wide" data-pm="away">🏖 Away</button>'; })()) +
+    '<button class="sec wide" data-pm="add">➕ Add tasks</button>' + // MR-56: What's on today has it too, in the same place (hand-added tasks carry over until done, MR-37 / P-BUG-5)
     (p ? '<button class="sec wide" data-pm="edit">✏️ Rename or change repeat</button>' +
       '<button class="sec wide danger" data-pm="delete">🗑 Delete plan</button>' : '') +
     '<div class="btns"><button class="sec" data-pm="close">Close</button></div>');
@@ -584,9 +680,6 @@ function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (ev
     if (k === 'cleared') openCleared(planId);
     if (k === 'edit') openPlanForm(planId);
     if (k === 'add') openPlanPicker(planId);
-    if (k === 'away') openAway();
-    if (k === 'away-end') endAwayNow();
-    if (k === 'away-cancel') { const nx = C.nextAway(S.db, today()); if (nx) act('away-cancel', () => C.cancelAway(S.db, nx.id, new Date()), 'Planned trip cancelled'); }
     if (k === 'delete') { S.ptab = 'today'; act('plan-delete', () => C.deletePlan(S.db, planId, new Date()), 'Deleted "' + p.name + '"'); }
   };
 }
@@ -641,7 +734,7 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
     return '<b>' + chosen.size + ' selected</b>' + (add || rem ? ' · ' + [add ? 'adds ' + add : '', rem ? 'removes ' + rem : ''].filter(Boolean).join(', ') : '');
   };
   const pname = pid === 'today' ? "What's on today" : S.db.plans[pid].name;
-  openSheet('<h3>Add to ' + esc(pname) + '</h3><input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">' +
+  openSheet('<h3>Add to ' + esc(pname) + '</h3>' + searchBox('<input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') +
     '<div class="pkchips" id="pk_chips">' + chips() + '</div><div id="pk_list" class="pklist">' + list() + '</div>' +
     '<div class="pkfoot"><span class="pkcnt" id="pk_cnt">' + foot() + '</span><button class="sec" data-pk="cancel">Cancel</button><button class="pri" data-pk="done">Done</button></div>');
   const sh = $('sheet'); sh.classList.add('pksheet'); sh.style.display = 'flex'; // MR-54: only the list scrolls; the footer stays on screen
@@ -706,7 +799,10 @@ function planDragStart() {
   document.body.appendChild(cl);
   const ph = document.createElement('div'); ph.className = 'drag-placeholder'; ph.style.height = r.height + 'px';
   row.parentNode.insertBefore(ph, row); row.style.display = 'none';
-  Object.assign(PG, { clone: cl, ph, offX: PG.g.x0 - r.left, offY: PG.g.y0 - r.top, tab: null, into: PG.from === 'also' ? null : PG.from });
+  Object.assign(PG, { clone: cl, ph, offX: PG.g.x0 - r.left, offY: PG.g.y0 - r.top, tab: null, into: PG.from });
+  if (PG.from === 'today' && !document.querySelector('#planlist h4.also')) { // WB-21: an empty "Also available" still takes a drop while dragging
+    const h = document.createElement('h4'); h.className = 'also tmp'; h.textContent = 'Also available'; $('planlist').appendChild(h);
+  }
   buzz(); // feedback that the drag has started
   try { row.setPointerCapture(PG.pid); } catch (err) { /* ignore */ }
 }
@@ -717,13 +813,20 @@ function planDragMove(x, y) {
   if (tab && tab.dataset.ptab !== S.ptab) { tab.classList.add('drop'); PG.tab = tab.dataset.ptab; PG.ph.style.display = 'none'; return; } // PLAN-27
   PG.ph.style.display = '';
   const h4 = document.querySelector('#planlist h4.also');
-  if (PG.from === 'also' && !(h4 && y < h4.getBoundingClientRect().top)) { PG.row.before(PG.ph); PG.into = null; return; } // still in Also available: no change
-  const list = PG.from === 'also' ? 'today' : PG.from; PG.into = list;
+  const list = (PG.from === 'also' || PG.from === 'today') && h4 && y >= h4.getBoundingClientRect().top ? 'also' // WB-20 reorder, WB-21 drag down
+    : PG.from === 'also' ? 'today' : PG.from;
+  PG.into = list;
+  if (list === 'also') {
+    const rows = planRowsIn('also').filter(c => c !== PG.row);
+    const nx = rows.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    if (nx) { if (PG.ph.nextElementSibling !== nx) nx.before(PG.ph); return; }
+    const end = rows[rows.length - 1] || h4; if (end.nextElementSibling !== PG.ph) end.after(PG.ph); return;
+  }
   const items = planRowsIn(list).filter(c => c !== PG.row);
   const next = items.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
   if (next) { if (PG.ph.nextElementSibling !== next) next.before(PG.ph); return; }
   const last = items[items.length - 1];
-  if (last) { if (last.nextElementSibling !== PG.ph) last.after(PG.ph); } else if (PG.from === 'also') h4.before(PG.ph);
+  if (last) { if (last.nextElementSibling !== PG.ph) last.after(PG.ph); } else if (h4 && list === 'today') h4.before(PG.ph);
 }
 function planPointerMove(e) {
   PG.x = e.clientX; PG.y = e.clientY;
@@ -743,6 +846,7 @@ function planGestureEnd() {
     cur.clone.remove(); cur.ph.remove(); cur.row.style.display = '';
   }
   document.querySelectorAll('.ptab.drop').forEach(b => b.classList.remove('drop'));
+  document.querySelectorAll('#planlist h4.also.tmp').forEach(h => h.remove());
   return { cur, drop };
 }
 function planPointerUp() {
@@ -758,11 +862,14 @@ function planDrop(cur, d) {
     const name = d.tab === 'today' ? "What's on today" : (S.db.plans[d.tab] || {}).name;
     return act('plan-move', () => C.moveToPlan(S.db, cur.from, d.tab, t.id, day, now), (cur.from === 'also' ? '📋 Added to "' : '↪️ Moved to "') + name + '"');
   }
-  if (cur.from === 'also') return act('today-add', () => { C.todayAdd(S.db, day, t.id, now); C.todayMove(S.db, day, t.id, d.before, now); }, '➕ Added "' + t.name + '" to today\'s list'); // PLAN-41
+  if (d.list === 'also' && cur.from === 'today') // WB-21: the same as "Remove from today", landing where she dropped it
+    return act('today-remove', () => { C.todayRemove(S.db, day, t.id, now); C.alsoMove(S.db, day, t.id, d.before, now); }, '➖ Removed "' + t.name + '" from today');
+  if (cur.from === 'also' && d.list !== 'also') return act('today-add', () => { C.todayAdd(S.db, day, t.id, now); C.todayMove(S.db, day, t.id, d.before, now); }, '➕ Added "' + t.name + '" to today\'s list'); // PLAN-41, WB-22
   const was = planRowsIn(d.list).map(r => r.dataset.prow), want = was.filter(id => id !== t.id);
   want.splice(d.before ? want.indexOf(d.before) : want.length, 0, t.id);
   if (want.join() === was.join()) return; // put back where it was
-  if (d.list === 'today') act('today-move', () => C.todayMove(S.db, day, t.id, d.before, now)); // PLAN-26
+  if (d.list === 'also') act('also-move', () => C.alsoMove(S.db, day, t.id, d.before, now)); // WB-20
+  else if (d.list === 'today') act('today-move', () => C.todayMove(S.db, day, t.id, d.before, now)); // PLAN-26
   else act('plan-move', () => C.movePlanRow(S.db, d.list, t.id, d.before, now));
 }
 // MR-46: drag a plan's tab sideways to reorder the plans. Same feel as rows: the mouse drags once it moves a few pixels,
@@ -855,15 +962,25 @@ function timerName(st) {
   const t = st.taskId && S.db.tasks[st.taskId]; return t ? t.name : st.name || 'Timer';
 }
 const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
-function timerHasPoints(st) { const t = st.taskId && S.db.tasks[st.taskId]; return !!(st.rate || st.ptsOverride != null || (t && C.hasPoints(t))); }
+// WB-13 (Isabella, Dec 2): ONE fill-from-task rule for every timer setup (Stopwatch and Pomodoro share this screen; the plan timer has
+// no setup, its rows follow each task's own rule). A fixed task -> Points with its points; a rate task -> Points rate with its points
+// AND its "per N minutes"; no points -> nothing chosen. (Pomodoro used to fill "1": its worth for the planned minutes.)
+function taskPointsFill(t) {
+  if (!t || !C.hasPoints(t)) return { pmode: null, pts: '', amount: '', per: '' };
+  if (t.points.mode === 'fixed') return { pmode: 'pts', pts: +t.points.fixed || 0, amount: '', per: '' };
+  if (t.log !== 'time') return { pmode: null, pts: '', amount: '', per: '' }; // a count task's rate is per count: its points come from the count at Stop (TMR-7)
+  return { pmode: 'rate', pts: '', amount: String(+t.points.amount || 0), per: String(+t.points.per || '') };
+}
+const taskOwnPoints = t => { const f = taskPointsFill(t); return f.pmode === 'pts' ? f.pts : f.pmode === 'rate' ? +f.amount : ''; };
+function timerHasPoints(st) { const t = st.taskId && S.db.tasks[st.taskId]; return !!(st.rate || st.ptsOverride != null || C.doneBonus(t)); } // Timer points 4: only what this session can earn
 function timerPtsText(st) { // TMR-6 / TMR-12; during a Pomodoro overrun also the overtime points (TMR-14)
   const now = Date.now(), n = C.timerPoints(S.db, st, now); // MR-58: the task's own rule, or her number
-  const bonus = st.ptsOverride == null ? C.doneBonus(st.taskId && S.db.tasks[st.taskId]) : 0; // W3-A1: fixed points come only with "Yes, done!"
+  const bonus = st.ptsOverride == null && !st.rate ? C.doneBonus(st.taskId && S.db.tasks[st.taskId]) : 0; // W3-A1: fixed points come only with "Yes, done!"; Timer points 3: never on top of a rate
   if (bonus && !n && !st.rate) return plural(bonus, 'point') + ' when done';
+  if (st.ptsOverride != null && st.taskId) return plural(st.ptsOverride, 'point') + ' when done'; // Timer points 5: a Points number is never "so far"
   const more = bonus ? ' · +' + bonus + ' when done' : '';
   if (!st.pomo) return plural(n, 'point') + ' so far' + more;
-  const ph = C.timerPhase(st, now), ot = st.rate && ph.phase === 'work' && ph.ended ? Math.floor(ph.over / 60 * st.rate.amount / st.rate.per + 1e-9) : 0;
-  return plural(n, 'point') + ' this session' + more + (ot ? ' · +' + ot + ' pts overtime' : '');
+  return plural(n, 'point') + ' this session' + more; // Timer points 4: one total, overtime included (no separate "+N overtime")
 }
 function timerClock(st) { // Stopwatch: time worked. Pomodoro: the countdown, then "+mm:ss" once the phase is over (TMR-12, TMR-14)
   const now = Date.now();
@@ -879,10 +996,11 @@ const timerScreen = st => (st.plan ? 'plantimer' : st.mode === 'pomo' ? 'pomodor
 // MR-55 (design-prep\mock-timers.html): one hero card per timer, a mode chip, a dark clock, a progress bar for Pomodoro phases,
 // points in a pill, Stop as a red outlined button. Class hooks and ids are unchanged so every rule and check still applies.
 // MR-55 / MR-57 (Isabella): a soft pill "− value +" stepper; the value can still be typed. min 1 for minutes, 0 for points.
-function lenStepper(id, label, v, min, unit, ph) {
+function lenStepper(id, label, v, min, unit, ph, typeOnly) { // typeOnly (Isabella, Dec 2): a timer's points box is typed only, no − / +
   const mn = min == null ? 1 : min, u = unit || 'minutes';
-  return '<div><p class="step-l">' + label + '</p><div class="tstep"><button type="button" data-tstep="' + id + '" data-dir="-1" data-min="' + mn + '" aria-label="' + label + ' one less">−</button>' +
-    '<input id="' + id + '" type="number" min="' + mn + '" inputmode="numeric" value="' + esc(v) + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + ' aria-label="' + label + ' ' + u + '"><button type="button" data-tstep="' + id + '" data-dir="1" data-min="' + mn + '" aria-label="' + label + ' one more">+</button></div></div>';
+  const btn = (d, w, s) => typeOnly ? '' : '<button type="button" data-tstep="' + id + '" data-dir="' + d + '" data-min="' + mn + '" aria-label="' + label + ' one ' + w + '">' + s + '</button>';
+  return '<div><p class="step-l">' + label + '</p><div class="tstep' + (typeOnly ? ' tonly' : '') + '">' + btn(-1, 'less', '−') +
+    '<input id="' + id + '" type="number" min="' + mn + '" inputmode="numeric" value="' + esc(v) + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + ' aria-label="' + label + ' ' + u + '">' + btn(1, 'more', '+') + '</div></div>';
 }
 function bindSteppers(box, set) {
   box.querySelectorAll('[data-tstep]').forEach(b => { b.onclick = e => { e.stopPropagation(); const el = $(b.dataset.tstep), v = Math.max(+b.dataset.min || 0, Math.round(+el.value || 0) + +b.dataset.dir); el.value = v; if (set && set[el.id]) set[el.id](String(v)); }; });
@@ -895,7 +1013,7 @@ function openTaskChooser(tasks, curId, onPick) {
     '<span class="pkn"><b>' + esc(t.name) + '</b><span>' + esc(pickInfo(t, false)) + '</span></span><span class="pkck" aria-hidden="true">' + (t.id === curId ? '✓' : '') + '</span></button>';
   const chips = () => C.TYPES.map(k => '<button type="button" class="pkchip" data-pksec="' + k + '"><i>' + TYPE_ICON[k] + '</i><b>' + esc(C.TYPE_LABEL[k]) + '</b><span>' + shown(k).length + '</span></button>').join('');
   const list = () => C.TYPES.map(k => { const r = shown(k); return '<div class="pksec" id="pks-' + k + '"><div class="pksh">' + TYPE_ICON[k] + ' ' + esc(C.TYPE_LABEL[k]) + '<span>' + r.length + '</span></div>' + (r.length ? r.map(row).join('') : '<div class="empty small">Nothing here.</div>') + '</div>'; }).join('');
-  openSheet('<h3>Choose a task</h3><input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">' +
+  openSheet('<h3>Choose a task</h3>' + searchBox('<input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') +
     '<div class="pkchips" id="pk_chips">' + chips() + '</div><div id="pk_list" class="pklist">' + list() + '</div>' +
     '<div class="pkfoot"><span class="pkcnt">Tap a task to pick it</span><button class="sec" data-tc="cancel">Cancel</button></div>');
   const sh = $('sheet'); sh.classList.add('pksheet'); sh.style.display = 'flex';
@@ -936,8 +1054,8 @@ function renderTimerScreen(p, mode) {
       (ph ? '<div class="hint ttot" id="t_tot">' + pomoTotalsText(st) + '</div>' : '') +
       (ph && ph.ended ? '<button class="pri wide" data-sw="next">' + (work ? '☕ Break time! Tap to start' : '🍅 Back to work! Tap to start') + '</button>' : '') +
       '<div class="hint tpaused"' + (st.paused ? '' : ' style="visibility:hidden"') + '>Paused</div>' +
-      (timerHasPoints(st) && work ? '<div class="tptsrow"><button type="button" class="tpadj" data-tptsadj="-1" aria-label="One point less">−</button><span class="tpts" id="t_pts">' + timerPtsText(st) + '</span><button type="button" class="tpadj" data-tptsadj="1" aria-label="One point more">+</button>' +
-        (st.ptsOverride != null ? '<button type="button" class="link tauto" data-tptsadj="auto">↺ auto</button>' : '') + '</div>' : '') + // MR-58
+      // Isabella (Dec 2): no − / + on the points while running (a number is typed on the setup screen)
+      (timerHasPoints(st) && work ? '<div class="tptsrow"><span class="tpts" id="t_pts">' + timerPtsText(st) + '</span></div>' : '') +
       '<div class="btns tctl"><button class="sec" data-sw="' + (st.paused ? 'resume">▶ Resume' : 'pause">⏸ Pause') + '</button>' +
       (ph && !ph.ended ? '<button class="sec" data-sw="skip">' + (work ? '⏭ Skip to Break' : '⏭ Skip Break') + '</button>' : '') + // TMR-13
       '<button class="tstop" data-sw="stop">⏹ Stop</button></div></div></div>';
@@ -955,9 +1073,12 @@ function renderTimerScreen(p, mode) {
     '<div id="sw_pick"><label>Task</label><button type="button" class="tpick" id="sw_taskbtn"></button><select id="sw_task" hidden><option value="">Choose a task…</option>' + opts + '</select><div class="hint" id="sw_info"></div></div>' +
     '<div id="sw_free"><label>Or type what you\'re working on</label><input id="sw_text" class="tfield" maxlength="80" autocomplete="off" placeholder="e.g. Tidy the garage" value="' + esc(d.text) + '"><div id="sw_sug" class="sugs"></div></div>' +
     // MR-58 (Isabella): points follow the task's own rule; a typed number wins until "↺ auto"
-    '<div class="tptsset">' + lenStepper('sw_pts', 'Points', d.pts == null ? '' : d.pts, 0, 'points', '0') + '<button type="button" class="link tauto" id="sw_auto" data-tauto="1">↺ auto</button></div>' +
-    '<div class="tfold"><span id="sw_ptsum"></span><button type="button" class="opt" data-tfold="1">Change</button></div>' +
-    '<div id="sw_ptsbox"><div class="tlens">' + lenStepper('sw_amt', 'Points', d.amount, 0, 'points', 'pts') + lenStepper('sw_per', 'per minutes', d.per, 1, 'minutes', 'min') + '</div></div>' +
+    // WB-13 (Isabella, Dec 2): Points OR Points rate, never both; a task with points starts on Points, filled in and editable
+    '<label>Points</label><div class="tseg" id="sw_pmode" role="tablist"><button type="button" role="tab" data-pmode="pts">Points</button><button type="button" role="tab" data-pmode="rate">Points rate</button></div>' +
+    '<div class="hint" id="sw_pnone">No points yet: choose Points or Points rate to add some.</div>' +
+    '<div class="tptsset" id="sw_ptsone">' + lenStepper('sw_pts', 'Points', d.pts == null ? '' : d.pts, 0, 'points', '0', true) + '<button type="button" class="link tauto" id="sw_auto" data-tauto="1">↺ auto</button></div>' +
+    '<div id="sw_ptsbox"><div class="tlens">' + lenStepper('sw_amt', 'Points', d.amount, 0, 'points', 'pts', true) + lenStepper('sw_per', 'per minutes', d.per, 1, 'minutes', 'min', true) + '</div></div>' +
+    '<div class="hint" id="sw_ptsum"></div>' +
     '<div class="problems" id="sw_prob"></div><button class="pri wide" data-sw="start">▶ Start</button><div class="hint" id="sw_need">Select a task or describe activity</div></div></div>';
   if (!d.src) d.src = d.text.trim() ? 'type' : 'pick';
   const sync = () => { // TMR-2: choosing one hides the other; TMR-5: Start waits for one of them
@@ -965,15 +1086,20 @@ function renderTimerScreen(p, mode) {
     $('sw_free').style.display = d.taskId || d.src === 'pick' && !d.text.trim() ? 'none' : '';
     p.querySelectorAll('[data-tsrc]').forEach(b => b.classList.toggle('on', b.dataset.tsrc === (d.text.trim() ? 'type' : d.src)));
     const t = d.taskId && S.db.tasks[d.taskId];
+    // Timer points 1 (Isabella, Dec 2): a task that earns points per time offers Points rate only, filled in from the task
+    const rateOnly = !!t && C.hasPoints(t) && t.points.mode === 'rate' && t.log === 'time';
+    $('sw_pmode').style.display = rateOnly ? 'none' : '';
+    if (rateOnly && d.pmode !== 'rate') { const f = taskPointsFill(t); d.pmode = 'rate'; d.amount = f.amount; d.per = f.per; $('sw_amt').value = f.amount; $('sw_per').value = f.per; }
     $('sw_info').textContent = t ? [TYPE_LABEL[t.type], C.CAT_LABEL[t.category], pointsText(t)].filter(Boolean).join(' · ') : '';
     $('sw_taskbtn').innerHTML = t ? '<span class="dot cat-' + t.category + '"></span><span class="tpn">Task: <b>' + esc(t.name) + '</b></span><span class="chev">▸</span>' : '<span class="tpn">Choose a task</span><span class="chev">▸</span>';
-    $('sw_ptsum').textContent = 'Points rate: ' + (+d.amount > 0 && +d.per > 0 ? d.amount + ' pts per ' + d.per + ' min' : 'none');
-    $('sw_ptsbox').style.display = d.ptsOpen ? '' : 'none';
-    if (!d.ptsManual) { // MR-58: what the task is worth for the time planned (the Pomodoro's work length; 0 so far on a Stopwatch)
-      const auto = +d.amount > 0 && +d.per > 0 ? Math.floor((pomo ? +d.work || 0 : 0) * +d.amount / +d.per) : C.taskWorth(t || null, { minutes: pomo ? +d.work || 0 : 0 });
-      d.pts = t || +d.amount > 0 ? auto : ''; $('sw_pts').value = d.pts;
-    }
-    $('sw_auto').hidden = !d.ptsManual;
+    p.querySelectorAll('[data-pmode]').forEach(b => b.classList.toggle('on', b.dataset.pmode === d.pmode));
+    $('sw_pnone').style.display = d.pmode ? 'none' : '';
+    $('sw_ptsone').style.display = d.pmode === 'pts' ? '' : 'none';
+    $('sw_ptsbox').style.display = d.pmode === 'rate' ? '' : 'none';
+    if (d.pmode === 'pts' && !d.ptsManual) { d.pts = taskOwnPoints(t); $('sw_pts').value = d.pts; } // WB-13: the task's own points (the same on every timer)
+    $('sw_auto').hidden = !(d.pmode === 'pts' && d.ptsManual && t && C.hasPoints(t));
+    $('sw_ptsum').textContent = d.pmode === 'pts' && t && C.hasPoints(t) && !d.ptsManual ? 'From the task: ' + pointsText(t) + (t.points.mode === 'fixed' ? ' when done' : '')
+      : d.pmode === 'rate' && +d.amount > 0 && +d.per > 0 ? d.amount + ' pts per ' + d.per + ' min' : '';
     const ready = !!(d.taskId || d.text.trim());
     p.querySelector('[data-sw="start"]').disabled = !ready; $('sw_need').style.display = ready ? 'none' : '';
     const q = d.text.trim().toLowerCase(); // TMR-3: up to 5 matching tasks
@@ -981,8 +1107,9 @@ function renderTimerScreen(p, mode) {
   };
   const pick = id => { // TMR-4: a time task's own rate fills the rate
     d.taskId = id; d.text = ''; d.src = 'pick'; d.ptsManual = false; $('sw_text').value = ''; // MR-58: another task recalculates
-    const t = S.db.tasks[id], r = t && t.log === 'time' && t.points && t.points.mode === 'rate' ? t.points : null;
-    d.amount = r ? String(r.amount) : ''; d.per = r ? String(r.per) : ''; $('sw_amt').value = d.amount; $('sw_per').value = d.per;
+    const t = S.db.tasks[id];
+    const f = taskPointsFill(t); // WB-13: the one fill-from-task rule
+    d.pmode = f.pmode; d.amount = f.amount; d.per = f.per; $('sw_amt').value = f.amount; $('sw_per').value = f.per;
     $('sw_task').value = id; sync();
   };
   $('sw_task').onchange = e => pick(e.target.value);
@@ -990,7 +1117,16 @@ function renderTimerScreen(p, mode) {
   $('sw_amt').oninput = e => { d.amount = e.target.value; sync(); };
   $('sw_per').oninput = e => { d.per = e.target.value; sync(); };
   p.querySelectorAll('[data-tsrc]').forEach(b => { b.onclick = () => { d.src = b.dataset.tsrc; if (d.src === 'type') { d.taskId = ''; $('sw_task').value = ''; } else { d.text = ''; $('sw_text').value = ''; } sync(); }; });
-  p.querySelector('[data-tfold]').onclick = () => { d.ptsOpen = !d.ptsOpen; sync(); };
+  p.querySelectorAll('[data-pmode]').forEach(b => { b.onclick = () => { // WB-13: one or the other, never both
+    const t = d.taskId && S.db.tasks[d.taskId];
+    d.pmode = b.dataset.pmode;
+    if (d.pmode === 'rate') { // the task's own rate when it has one; otherwise its points, with "per N minutes" left for her
+      const f = taskPointsFill(t); d.ptsManual = false; d.pts = '';
+      d.amount = f.pmode === 'rate' ? f.amount : t && C.hasPoints(t) ? String(taskOwnPoints(t)) : ''; d.per = f.pmode === 'rate' ? f.per : '';
+      $('sw_amt').value = d.amount; $('sw_per').value = d.per; }
+    else { d.amount = ''; d.per = ''; $('sw_amt').value = ''; $('sw_per').value = ''; d.ptsManual = !(t && C.hasPoints(t)); if (d.ptsManual) { d.pts = ''; $('sw_pts').value = ''; } }
+    sync();
+  }; });
   $('sw_taskbtn').onclick = () => openTaskChooser(timerTasks(), d.taskId, id => { pick(id); }); // MR-57
   $('sw_pts').oninput = e => { d.pts = e.target.value; d.ptsManual = true; sync(); }; // MR-58: her own number
   $('sw_auto').onclick = () => { d.ptsManual = false; sync(); };
@@ -1007,6 +1143,12 @@ function nextPhase(len) { // Start break / Let's go! / Skip: the next phase, at 
   const st = S.device.timer; if (!st || !st.pomo) return;
   timerSave(C.timerSwitch(st, Date.now(), len)); S.phaseAsked = null; render();
 }
+function p0FlagNeed(id) { // Timer points 3: outline the empty points box and put the cursor in it
+  const el = $(id); if (!el) return;
+  const box = el.closest('.tstep'); if (box) box.classList.add('need');
+  el.addEventListener('input', () => { if (box) box.classList.remove('need'); const pr = $('sw_prob'); if (pr) pr.textContent = ''; }, { once: true });
+  try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+}
 function timerAction(k) {
   if (syncTimer()) return timerChangedElsewhere(k === 'start');
   const st = S.device.timer, now = Date.now();
@@ -1014,10 +1156,14 @@ function timerAction(k) {
     if (st) return toast('Stop timer first'); // TMR-1
     const d = S.tdraft || {}, a = String(d.amount || '').trim(), per = String(d.per || '').trim(), pomo = d.mode === 'pomo';
     if (!d.taskId && !String(d.text || '').trim()) return;
-    if ((a !== '') !== (per !== '') || (a !== '' && !(+a > 0 && +per > 0))) { $('sw_prob').textContent = 'Fill in both points boxes, or neither'; return; } // TMR-4
+    if ((a !== '') !== (per !== '') || (a !== '' && !(+a > 0 && +per > 0))) { // TMR-4; Timer points 3 (Isabella, Dec 2): say which box is missing, right there
+      const miss = a !== '' && !(+per > 0) ? 'sw_per' : 'sw_amt';
+      $('sw_prob').textContent = miss === 'sw_per' ? 'How many minutes earn ' + plural(+a || 0, 'point') + '? Fill in "per minutes" to start.' : 'How many points per ' + per + ' min? Fill in "Points" to start.';
+      p0FlagNeed(miss); return;
+    }
     if (pomo && !(+d.work >= 1 && +d.brk >= 1)) { $('sw_prob').textContent = 'Work and break need at least 1 minute'; return; }
     if (pomo) S.device.pomoLens = { work: Math.round(+d.work), brk: Math.round(+d.brk) };
-    timerSave(C.timerStart({ mode: pomo ? 'pomo' : 'stopwatch', taskId: d.taskId || null, name: d.taskId ? (S.db.tasks[d.taskId] || {}).name || '' : d.text, rate: a !== '' ? { amount: +a, per: +per } : null, work: d.work, brk: d.brk, ptsOverride: d.ptsManual ? d.pts : null }, now));
+    timerSave(C.timerStart({ mode: pomo ? 'pomo' : 'stopwatch', taskId: d.taskId || null, name: d.taskId ? (S.db.tasks[d.taskId] || {}).name || '' : d.text, rate: d.pmode === 'rate' && a !== '' ? { amount: +a, per: +per } : null, work: d.work, brk: d.brk, ptsOverride: d.pmode === 'pts' && d.ptsManual && String(d.pts) !== '' ? d.pts : null }, now)); // WB-13
     S.tdraft = null; S.phaseAsked = null; return render();
   }
   if (!st) return;
@@ -1040,9 +1186,12 @@ function timerAction(k) {
     };
     return;
   }
-  if (k === 'next') { const o = C.overrunOffer(st, now); if (o && !pomoAuto()) return openPhaseSheet(); return nextPhase(o ? o.minutes : null); } // "Tap to start" offers the longer phase too
+  if (k === 'next') { const o = offerOf(st, now); if (o && !pomoAuto()) return openPhaseSheet(); return nextPhase(o ? o.minutes : null); } // "Tap to start" offers the longer phase too
   if (k === 'stop') { timerSave(C.timerPause(st, now)); render(); return st.plan ? finishTimer({}) : openStopQuestions(); } // a plan session's tasks were finished with Done
 }
+// WB-12 (Isabella): the longer next phase is offered only after running over by 1 minute or more; with "always adjust" on it still
+// adjusts by the second (TMR-15/16 in core are unchanged)
+function offerOf(st, now) { const o = C.overrunOffer(st, now); return o && (pomoAuto() || C.timerPhase(st, now).over >= 60) ? o : null; }
 function openPhaseSheet() { // TMR-14 / TMR-15 / TMR-16: the end of a phase, with the overtime counter and the overrun offer
   const st = S.device.timer; if (!st || !st.pomo) return;
   S.phaseAsked = st.pomo.phaseStart;
@@ -1054,15 +1203,15 @@ function openPhaseSheet() { // TMR-14 / TMR-15 / TMR-16: the end of a phase, wit
   phaseSheetTick();
   $('sheet').onclick = e => {
     const b = e.target.closest('[data-ph]'); if (!b) return;
-    const o = C.overrunOffer(S.device.timer, Date.now()); closeSheet();
+    const o = offerOf(S.device.timer, Date.now()); closeSheet();
     nextPhase(b.dataset.ph === 'long' || (b.dataset.ph === 'go' && pomoAuto()) ? (o ? o.minutes : null) : null);
   };
 }
 function phaseSheetTick() { // the overtime counter keeps counting until she starts the next phase
   const st = S.device.timer, ov = $('ph_over'); if (!st || !st.pomo || !ov) return;
-  const now = Date.now(), ph = C.timerPhase(st, now), work = ph.phase === 'work', o = C.overrunOffer(st, now);
+  const now = Date.now(), ph = C.timerPhase(st, now), work = ph.phase === 'work', o = offerOf(st, now);
   ov.textContent = '+' + C.fmtClock(ph.over);
-  const pp = $('ph_pts'); if (pp) { const n = Math.floor(ph.over / 60 * st.rate.amount / st.rate.per + 1e-9); pp.textContent = n ? '+' + n + ' pts overtime' : ''; pp.style.display = n ? '' : 'none'; } // W2-A4: no blank pill before the first overtime point (or on a 0-point task)
+  const pp = $('ph_pts'); if (pp) { const n = C.timerPoints(S.db, st, now); pp.textContent = n ? plural(n, 'point') + ' this session' : ''; pp.style.display = n ? '' : 'none'; } // Timer points 4: the one session total, overtime included; W2-A4: no blank pill
   const key = o ? o.sec + '|' + pomoAuto() : '', box = $('ph_offer');
   if (box.dataset.key === key) return;
   box.dataset.key = key;
@@ -1079,7 +1228,7 @@ function fillCount(e, id) {
 }
 function openStopQuestions() { // TMR-7, TMR-8, TMR-17: a count, and "Mark … as complete?" (never for evergreen tasks)
   const st = S.device.timer, t = st.taskId && C.live(S.db.tasks[st.taskId]) ? S.db.tasks[st.taskId] : null;
-  const count = !!t && t.log === 'count', ask = !!t && t.type !== 'evergreen';
+  const count = !!t && t.log === 'count', ask = C.timerAsksDone(t, st); // Timer points 6: an evergreen task is asked when its points come "when done"
   if (!count && !ask) return finishTimer({});
   const q = count ? 'How many ' + esc(t.unit || 'units') + ' did you complete on ' + esc(t.name) + '?' : '';
   const box = count ? countChips(t) + '<input id="tq_n" class="tfield" type="number" min="1" inputmode="numeric" placeholder="' + esc(t.unit || 'units') + '">' : ''; // A6: the inline log's quick amounts too
@@ -1248,8 +1397,7 @@ function renderPlanTimer(p, st, head) {
     const it = C.planItem(st, cur.id, now), done = planDoneShown(st, now);
     h += '<div class="ptcur"><div class="pt-name"><span class="dot cat-' + cur.category + '"></span>' + esc(cur.name) + '</div>' +
       '<div class="pt-clock" id="ptm_cur">' + C.fmtClock(it.sec) + '</div><div class="pt-meta" id="ptm_meta">' + esc(planCurMeta(st, now)) + '</div>' +
-      (C.hasPoints(cur) || it.ptsOverride != null ? '<div class="tptsrow"><button type="button" class="tpadj" data-ptptsadj="-1" aria-label="One point less">−</button><span class="tpts">✨ points</span><button type="button" class="tpadj" data-ptptsadj="1" aria-label="One point more">+</button>' +
-        (it.ptsOverride != null ? '<button type="button" class="link tauto" data-ptptsadj="auto">↺ auto</button>' : '') + '</div>' : '') + // MR-58: the number is in the line above
+      /* Isabella (Dec 2): no − / + on a plan session's points; the number is in the line above */
       '<div class="btns">' + (done ? '<button class="pri" data-pt="done">✅ Done</button>' : '') + (P.queue.length > 1 ? '<button class="sec" data-pt="skip">⏭ Skip</button>' : '') + '</div></div>';
     S.ptDone = done;
   }
@@ -1314,12 +1462,26 @@ function finishPlanTimer(st) { // PTMR-9, PTMR-10: one History entry with the ta
   $('sheet').onclick = e => { if (e.target.closest('[data-ts]')) closeSheet(); };
 }
 
+// Isabella (Dec 2): every search box has a ✕ that clears the search and closes the keyboard in one tap (shown only with text in it)
+const searchBox = inputHtml => '<div class="srch">' + inputHtml + '<button type="button" class="sx" data-sclear aria-label="Clear search">✕</button></div>';
+// Dec 2 (Isabella: it took several presses): act on pointerdown and prevent its default, so the field never blurs (and nothing
+// re-draws or moves the ✕) before the press lands; click stays for the keyboard (Enter / Space). Capture: no sheet handler sees it.
+const searchClear = e => {
+  const b = e.target.closest && e.target.closest('[data-sclear]'); if (!b) return;
+  e.stopPropagation(); e.preventDefault();
+  const inp = b.parentNode.querySelector('input'); if (!inp) return;
+  if (inp.value !== '') { inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+  inp.blur();
+};
+document.addEventListener('pointerdown', searchClear, true);
+document.addEventListener('click', searchClear, true);
+
 // ---------------------------------------------------------------- Tasks tab
 function ensureTasksShell() {
   const p = $('pane-tasks');
   if (p.dataset.ready) return;
   p.innerHTML = '<div id="chips"></div>' +
-    '<input class="search" id="search" type="search" placeholder="Search tasks" autocomplete="off"><div id="tasklist"></div>';
+    searchBox('<input class="search" id="search" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') + '<div id="tasklist"></div>';
   p.dataset.ready = '1';
   $('search').addEventListener('input', e => { S.q = e.target.value; renderTasksBody(); });
 }
@@ -1765,8 +1927,9 @@ const WDS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const PERIODS = [['day', 'per day'], ['week', 'per week'], ['month', 'per month'], ['year', 'per year'], ['hour', 'per hour'], ['total', 'total']];
 function formState(t) {
   const g = t ? C.currentGoal(t) : null;
-  const extra = t ? { repeat: t.repeat || 'interval', weekdays: (t.weekdays || []).slice(), dueDate: t.dueDate || '', steps: (t.steps || []).map(s => ({ id: s.id, text: s.text })), away: t.awayMode || 'keep', tab: 'basics' }
-    : { repeat: 'interval', weekdays: [], dueDate: '', steps: [], away: 'keep', tab: 'basics' };
+  const extra = t ? { repeat: t.repeat || 'interval', weekdays: (t.weekdays || []).slice(), dueDate: t.dueDate || '', steps: (t.steps || []).map(s => ({ id: s.id, text: s.text })), away: t.awayMode || 'keep', tab: 'basics',
+    auto: t.type !== 'one-time' && typeof t.autoToday === 'boolean' ? (t.autoToday ? 'on' : 'off') : '' } // H: '' follows the type's own rule
+    : { repeat: 'interval', weekdays: [], dueDate: '', steps: [], away: 'keep', tab: 'basics', auto: '' };
   return Object.assign(extra, formState0(t, g));
 }
 function formState0(t, g) {
@@ -1832,6 +1995,8 @@ function formHtml(st, mode) {
     (periods.length > 1 ? opts('goalP', periods, st.goalP) : '');
   if (st.type === 'one-time') a += '<label>Sleep until (optional)</label><input name="sleep" type="date" data-opt="1" value="' + esc(st.sleep) + '">';
   if (st.type === 'recurring') a += '<label>While I\'m away</label>' + opts('away', [['keep', 'Keeps its schedule'], ['pause', 'Pauses while I\'m away']], st.away === 'pause' ? 'pause' : 'keep'); // AWAY-3
+  if (st.type !== 'one-time') a += '<label>Add to What\'s on today automatically</label>' + // H (Dec 2): defaults to the type's own rule
+    opts('auto', [['on', st.type === 'recurring' ? 'Yes, when due' : 'Yes, every day'], ['off', 'No, I add it myself']], st.auto || (C.autoTodayDefault(st.type) ? 'on' : 'off'));
   a += reminderHtml(st);
   // MR-43: in task detail the live checklist (tick, rename, ✕, ⋮⋮, + Add step) sits in Advanced; it is the detail's only checklist
   const dt = mode === 'edit' && st.taskId ? S.db.tasks[st.taskId] : null;
@@ -1976,7 +2141,9 @@ function fieldsFrom(st) {
     repeat: st.type === 'recurring' ? st.repeat : 'interval', weekdays: st.type === 'recurring' && st.repeat === 'weekdays' ? st.weekdays.slice() : [],
     dueDate: st.type === 'one-time' ? st.dueDate || '' : '', steps: st.steps.filter(s => String(s.text).trim()),
     name: String(st.name).trim(), category: st.cat, type: st.type, cadenceDays: st.type === 'recurring' && st.repeat !== 'weekdays' ? Math.max(1, Math.round(+st.every) || 1) : 0,
-    sleepUntil: st.type === 'one-time' ? st.sleep || '' : '', awayMode: st.type === 'recurring' && st.away === 'pause' ? 'pause' : 'keep', group, log: st.log, unit: st.log === 'count' ? String(st.unit).trim() : '', points, goal,
+    sleepUntil: st.type === 'one-time' ? st.sleep || '' : '', awayMode: st.type === 'recurring' && st.away === 'pause' ? 'pause' : 'keep', group,
+    autoToday: st.type === 'one-time' || !st.auto ? null : st.auto === 'on', /* H: core keeps it only when it differs from the type's rule */
+    log: st.log, unit: st.log === 'count' ? String(st.unit).trim() : '', points, goal,
     reminder: st.rem.on ? Object.assign({}, st.rem, { freq: st.type === 'recurring' ? 'recurring-due' : st.rem.freq }) : (st.rem.on === false && st.hadRem ? Object.assign({}, st.rem, { on: false }) : null)
   };
 }
@@ -2121,6 +2288,7 @@ function graphHtml(t, month, vd, td, csAll) {
 // ---------------------------------------------------------------- More tab: Settings (day reset, import), Recently deleted
 function renderMore() {
   const p = $('pane-more');
+  renderHeader(); // WB-2: More's screens are opened without a full render, and Metrics needs the day picker (the others hide it)
   if (S.more === 'settings') return renderSettings(p);
   if (S.more === 'deleted') return renderDeleted(p);
   if (S.more === 'stopwatch') return renderTimerScreen(p, 'stopwatch');
@@ -2145,13 +2313,27 @@ function renderMore() {
     '<button class="mi" data-more="settings"><b>⚙️ Settings</b><span>Day reset hour, import from the old app, version</span></button>' +
     later.map(n => '<div class="mi off"><b>' + n + '</b><span>Coming in a later slice</span></div>').join('') + '</div>';
 }
+// WB-1 (Isabella, Dec 2): Away lives in Settings (it was in What's on today's ⋯ menu, AWAY-11)
+function awayCard() {
+  const td = today(), a = C.activeAway(S.db, td), nx = !a && C.nextAway(S.db, td);
+  return '<div class="fcard"><b>🏖 Away</b><div class="hint">Going on a trip? Streaks pause and the tasks you choose rest while you\'re away.</div>' +
+    (a ? '<button class="sec wide" data-saway="away">🏖 Away until ' + esc(shortDay(a.to)) + ' · change</button><button class="sec wide" data-saway="away-end">🏁 End Away now</button>'
+      : nx ? '<button class="sec wide" data-saway="away">🏖 Away ' + esc(shortDay(nx.from)) + '–' + esc(shortDay(nx.to)) + ' (planned)</button><button class="sec wide" data-saway="away-cancel">✖️ Cancel the planned trip</button>'
+        : '<button class="sec wide" data-saway="away">🏖 Plan an Away trip</button>') + '</div>';
+}
+function awayAction(k) {
+  if (k === 'away') openAway();
+  if (k === 'away-end') endAwayNow();
+  if (k === 'away-cancel') { const nx = C.nextAway(S.db, today()); if (nx) act('away-cancel', () => C.cancelAway(S.db, nx.id, new Date()), 'Planned trip cancelled'); }
+}
 function renderSettings(p) {
   const rh = S.db.settings.resetHour, hours = []; for (let i = 0; i <= 11; i++) hours.push(i);
   const lbl = i => (i === 0 ? '12am (midnight)' : i + 'am');
   const th = S.device.theme || 'default'; // SET-1: Look first; SET-2: this device only
   let h = '<button class="back" data-more="menu">← Back</button><h3>Settings</h3>' +
     '<div class="fcard"><b>🎨 Look</b><label>Theme</label><select id="s_theme">' + Object.keys(C.THEME_LABELS).map(k => '<option value="' + k + '"' + (k === th ? ' selected' : '') + '>' +
-      esc(k === 'seasonal' ? 'Seasonal (now: ' + C.THEME_LABELS[C.seasonalTheme(new Date())] + ')' : C.THEME_LABELS[k]) + '</option>').join('') + '</select><div class="hint">This device only. Seasonal changes at midnight on the 1st.</div></div>' +
+      esc(k === 'seasonal' ? 'Seasonal (now: ' + C.THEME_LABELS[C.seasonalTheme(new Date())] + ')' : C.THEME_LABELS[k]) + '</option>').join('') + '</select><div class="hint">Applies to this device only. The Seasonal theme switches on the 1st of each month.</div></div>' + // WB-7
+    awayCard() + // WB-1
     '<div class="fcard"><b>Timers</b><label class="chk"><input type="checkbox" id="s_pauto"' + (S.db.settings.pomoAutoExtend ? ' checked' : '') + '> Always adjust the next phase automatically</label><div class="hint">Pomodoro: running over lengthens the next phase, skipping early shortens it, without asking.</div></div>' + // SET-9
     '<div class="fcard"><b>Day</b><label>A new day starts at</label><select id="s_reset">' + hours.map(i => '<option value="' + i + '"' + (i === rh ? ' selected' : '') + '>' + lbl(i) + '</option>').join('') + '</select>' +
       '<label>Week starts on</label><div class="opts" id="s_week">' + [['mon', 'Monday'], ['sun', 'Sunday']].map(([v, l]) => '<button type="button" class="opt' + ((S.db.settings.weekStart === 'sun' ? 'sun' : 'mon') === v ? ' on' : '') + '" data-wks="' + v + '">' + l + '</button>').join('') + '</div>' /* A4: two choices, chips */ + '</div>' + // H0
@@ -2368,7 +2550,7 @@ function metricsClick(t) { // every tap on the Metrics screens; true when handle
 const WD_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function insBars(rows, best, worst, fmt) { // rows: [{label, value}]; bars against the biggest value
   const max = Math.max(1, ...rows.map(r => r.value || 0));
-  return rows.map((r, i) => '<div class="ibar' + (i === best ? ' best' : i === worst ? ' worst' : '') + '"><span class="il">' + r.label + '</span><span class="it"><i style="width:' + Math.round((r.value || 0) / max * 100) + '%"></i></span><span class="v">' + (r.value == null ? '—' : fmt ? fmt(r.value) : r.value) + '</span></div>').join('');
+  return rows.map((r, i) => '<div class="ibar' + (r.value == null ? ' nodata' : i === best ? ' best' : i === worst ? ' worst' : '') + '"><span class="il">' /* WB-11: no data is grey */ + r.label + '</span><span class="it"><i style="width:' + Math.round((r.value || 0) / max * 100) + '%"></i></span><span class="v">' + (r.value == null ? '—' : fmt ? fmt(r.value) : r.value) + '</span></div>').join('');
 }
 function renderInsights(p) {
   const td = today(), mode = S.insMode === 'tasks' ? 'tasks' : 'points', unit = mode === 'tasks' ? 'tasks' : 'pts';
@@ -2507,13 +2689,13 @@ function openExport(kind, keep) { // one popup for the report and the spreadshee
     if (!a || !b || a > b) { $('x_err').innerHTML = '<div class="banner err">The start date must be on or before the end date.</div>'; return; }
     const o = { hideNames: X.hideNames, hideCategories: X.hideCategories, include: X.include };
     closeSheet();
-    if (kind === 'csv') { const rows = C.exportRows(S.db, a, b, o); download('done-beta-' + a + '-to-' + b + '.csv', C.toCsv(rows), 'text/csv;charset=utf-8'); toast('📊 Spreadsheet saved: ' + plural(rows.length, 'row')); return; } // Q6
+    if (kind === 'csv') { const rows = C.exportRows(S.db, a, b, o); download('done-' + a + '-to-' + b + '.csv', C.toCsv(rows), 'text/csv;charset=utf-8'); toast('📊 Spreadsheet saved: ' + plural(rows.length, 'row')); return; } // Q6
     openReport(C.reportModel(S.db, a, b, o));
   };
 }
 function reportHtml(m) { // E2: a self-contained page, no outside requests, no scripts beyond Print
   const td = today(), fmt = d => C.fmtDay(d, '0000'), sec = s => C.fmtSecs(s); // W4-A1
-  let h = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Done! Beta report ' + esc(m.from) + ' to ' + esc(m.to) + '</title><style>' +
+  let h = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Done! report ' + esc(m.from) + ' to ' + esc(m.to) + '</title><style>' +
     'body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#1f2937;margin:24px auto;max-width:760px;padding:0 16px;line-height:1.4}h1{color:#7c3aed;margin:0 0 4px;font-size:1.5rem}h2{font-size:1.05rem;margin:22px 0 8px;color:#7c3aed}' +
     '.sub{color:#6b7280;margin:0 0 12px}.tot{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.tot div{background:#f3f4f6;border-radius:12px;padding:10px}.tot b{display:block;font-size:1.3rem;color:#7c3aed}' +
     'table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:5px 6px;border-bottom:1px solid #e5e7eb;font-size:.92rem}th{color:#6b7280;font-weight:600}td.n,th.n{text-align:right}' + // W3-A4: number headers line up with their numbers
@@ -2521,7 +2703,7 @@ function reportHtml(m) { // E2: a self-contained page, no outside requests, no s
     '.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;font-size:.7rem}.cal span{aspect-ratio:1;border-radius:4px;background:#f3f4f6;display:flex;flex-direction:column;align-items:center;justify-content:center}' +
     '.cal .l1{background:#ede9fe}.cal .l2{background:#ddd6fe}.cal .l3{background:#c4b5fd}.cal .l4{background:#a78bfa;color:#fff}.cal .c{outline:2px solid #22c55e}.cal .o{opacity:.3}.cal .w{background:none;color:#6b7280}' +
     'button{font:inherit;padding:8px 16px;border-radius:10px;border:none;background:#7c3aed;color:#fff;cursor:pointer}@media print{button{display:none}body{margin:0}}</style></head><body>' +
-    '<button onclick="print()">🖨 Print / Save as PDF</button><h1>Done! Beta report</h1><p class="sub">' + esc(fmt(m.from)) + ' to ' + esc(fmt(m.to)) + ' · made ' + esc(fmt(td)) + '</p>';
+    '<button onclick="print()">🖨 Print / Save as PDF</button><h1>Done! report</h1><p class="sub">' + esc(fmt(m.from)) + ' to ' + esc(fmt(m.to)) + ' · made ' + esc(fmt(td)) + '</p>';
   if (m.totals) h += '<h2>Totals</h2><div class="tot"><div><b>' + m.totals.points + '</b>points</div><div><b>' + m.totals.done + '</b>tasks done</div><div><b>' + esc(sec(m.totals.seconds)) + '</b>time logged</div><div><b>' + m.totals.days + '</b>days used</div></div>';
   if (m.streaks) h += '<h2>Streaks</h2><p>🔥 Complete days in a row: <b>' + m.streaks.current + '</b> now · 🏆 longest <b>' + m.streaks.longest + '</b></p>';
   if (m.top) h += '<h2>Top tasks</h2>' + (m.top.length ? '<table><tr><th>Task</th><th class="n">Points</th><th class="n">Done</th><th class="n">Time</th></tr>' + m.top.map(x => '<tr><td>' + esc(x.name) + '</td><td class="n">' + x.points + '</td><td class="n">' + x.done + '</td><td class="n">' + (x.seconds ? esc(sec(x.seconds)) : '—') + '</td></tr>').join('') + '</table>' : '<p class="sub">Nothing logged in these dates.</p>');
@@ -2534,12 +2716,12 @@ function reportHtml(m) { // E2: a self-contained page, no outside requests, no s
 function openReport(m) { // Q7: a page in a new tab with Print / Save as PDF; if the browser blocks the tab, the page is saved as a file instead
   const html = reportHtml(m); S.lastReport = html;
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' })), w = window.open(url, '_blank');
-  if (!w) { download('done-beta-report-' + m.from + '-to-' + m.to + '.html', html, 'text/html;charset=utf-8'); toast('📄 Report saved as a file (the browser blocked a new tab)'); }
+  if (!w) { download('done-report-' + m.from + '-to-' + m.to + '.html', html, 'text/html;charset=utf-8'); toast('📄 Report saved as a file (the browser blocked a new tab)'); }
   else toast('📄 Report opened in a new tab');
   setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
 function downloadBackup() { // Q5: a Beta backup file Import can read back; no device settings, nothing secret
-  download('done-beta-backup-' + today() + '.json', JSON.stringify(C.backupFile(S.db)), 'application/json');
+  download('done-backup-' + today() + '.json', JSON.stringify(C.backupFile(S.db)), 'application/json');
   toast('💾 Backup saved: ' + plural(Object.values(S.db.tasks).filter(C.live).length, 'task') + ', ' + plural(C.topLevelEntries(S.db).length, 'entry'));
 }
 
@@ -2559,6 +2741,7 @@ function toastExtra(msg) { // ACH-9: never a popup, never replaces the Undo toas
   const el = $('toasts'), d = document.createElement('div');
   d.className = 'toast achtoast'; d.innerHTML = '<span>' + esc(msg) + '</span>'; el.appendChild(d);
   setTimeout(() => d.remove(), 4000);
+  watchToasts();
 }
 function drainPopups() { // badge and Level Up popups wait for any open popup to close (old B8)
   if (!S.popQ.length || $('sheet').style.display === 'block') return;
@@ -2573,6 +2756,7 @@ function prepareDb() { // after load, import or restore: old metrics and techniq
   const now = new Date();
   C.convertMetrics(S.db, now, today()); C.convertTechs(S.db, now);
   if (C.needsSeed(S.db)) C.seedBadges(S.db, today(), now);
+  else C.seedDec2Badges(S.db, today(), now); // ACH-8: the Dec 2 badges her history already earned don't pop up
 }
 function welcomeBack() { // AWAY-6: once per trip, on the first open after its last day (T2)
   const w = C.welcomeDue(S.db, today()); if (!w) return;
@@ -2587,7 +2771,7 @@ function openAway() {
   const from = a ? a.from : td, to = a ? a.to : C.addDays(td, 6);
   openSheet('<h3>🏖 Away</h3><div class="awgrid"><label>From<input type="date" id="aw_from" value="' + from + '" min="' + td + '"' + (a && a.from <= td ? ' disabled' : '') + '></label>' +
     '<label>To<input type="date" id="aw_to" value="' + to + '" min="' + (a && a.from > td ? a.from : td) + '"></label></div>' +
-    '<p class="hint">' + (n ? plural(n, 'recurring task') + ' will pause. ' : '') + 'Streaks pause and reminders stay quiet. Points and achievements still count if you do things.</p><div id="aw_err"></div>' +
+    '<p class="hint"><b class="awpause">' + plural(n, 'task') + ' will pause.</b> Streaks pause and reminders stay quiet. Points and achievements still count if you do things.</p><div id="aw_err"></div>' +
     '<div class="btns"><button class="sec" data-aw="cancel">Cancel</button><button class="pri" data-aw="go">' + (a ? 'Save' : 'Start') + '</button></div>');
   $('sheet').onclick = e => {
     const b = e.target.closest('[data-aw]'); if (!b) return;
@@ -2838,9 +3022,18 @@ function onClick(e) {
   const wk = t.closest('#pane-more [data-wks]');
   if (wk) { const v = wk.dataset.wks === 'sun' ? 'sun' : 'mon'; if (v !== (S.db.settings.weekStart === 'sun' ? 'sun' : 'mon')) act('week-start', () => C.update(S.db, 'settings', 'settings', { weekStart: v }, new Date()), 'Weeks now start on ' + (v === 'sun' ? 'Sunday' : 'Monday')); return; } // H0, A4
   const xp = t.closest('#pane-more [data-xp]'); if (xp) return xp.dataset.xp === 'backup' ? downloadBackup() : openExport(xp.dataset.xp); // EXP-1..4
+  const sa = t.closest('[data-saway]'); if (sa) return awayAction(sa.dataset.saway); // WB-1: Away in Settings
   if (t.closest('[data-awayopen]')) return openAway(); // Q15: change the end date
   if (t.closest('[data-awayend]')) return endAwayNow();
-  if (t.closest('[data-mxopen]')) { S.tab = 'more'; S.more = 'metrics'; S.mxEdit = false; return render(); } // PLAN-12: the check-in card opens Metrics on the viewed day
+  if (t.closest('[data-mxopen]')) { // PLAN-12: the check-in card opens Metrics on the viewed day
+    S.tab = 'more'; S.more = 'metrics'; S.mxEdit = false; render();
+    // Isabella (Dec 2): it lands at the top, at the ratings, never at the Plan's scroll position; if the first metric still to
+    // rate is below the screen, it is brought into view (NAV-3's per-tab memory still applies to the tab bar)
+    window.scrollTo(0, 0);
+    const c = [...document.querySelectorAll('#pane-more [data-mxcard]')].find(x => !x.querySelector('.mxface.on'));
+    if (c && c.getBoundingClientRect().bottom > window.innerHeight) c.scrollIntoView({ block: 'center' });
+    return;
+  }
   if (S.tab === 'more' && S.more === 'metrics' && t.closest('#pane-more') && metricsClick(t)) return;
   if (S.tab === 'more' && S.more === 'techniques' && t.closest('#pane-more') && techniquesClick(t)) return;
   const im = t.closest('#pane-more [data-imode]'); if (im) { S.insMode = im.dataset.imode; return renderMore(); } // Q3: kept while the app is open
@@ -2872,6 +3065,9 @@ function onClick(e) {
     }
     S.tab = to; render(); return;
   }
+  if (t.closest('[data-jump]')) return openJump('day'); // I
+  if (t.closest('[data-hjump]')) return openJump('month'); // I
+  if (t.closest('[data-htoday]')) { S.hmonth = null; S.hSel = true; return setViewDay(today()); } // WB-3: back to today's month, today selected
   const hd = t.closest('[data-hday]'); if (hd) { S.hSel = true; return setViewDay(hd.dataset.hday); } // HX-5: a square picks the day
   const hm = t.closest('[data-hmonth]'); if (hm) { S.hmonth = hm.dataset.hmonth; S.hSel = false; return renderHistory(); } // HIST-1: changing month clears the selection
   const hc = t.closest('[data-hcat]'); if (hc) { S.hcat = hc.dataset.hcat; return renderHistory(); } // HIST-5/6: kept in memory, All on reload
@@ -3026,7 +3222,7 @@ async function boot() {
   setInterval(checkDay, 30000);
   setInterval(timerTickUI, 250); // 4 times a second, so the shown second never skips (a 1 s timer drifts and jumps 2 s now and then); only changed text is written
   if (await Backups.open()) maybeBackup();
-  if (location.hash === '#smoke') window.__smoke = { S, render, doImport, openDetail, tick, timerTickUI, celebrate, drainPopups }; // used only by the headless smoke check
+  if (location.hash === '#smoke') window.__smoke = { S, render, doImport, openDetail, tick, timerTickUI, celebrate, drainPopups, toast }; // used only by the headless smoke check
 }
 boot();
 })();

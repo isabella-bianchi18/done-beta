@@ -127,7 +127,14 @@ nav button.on::after { content: ''; position: absolute; bottom: 0; left: 25%; ri
 #toasts { position: fixed; left: 0; right: 0; bottom: 89px; z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
 /* Review should-fix 1: over the page, a toast sits on a strip in the page colour, just above the bottom tabs, so no
    card button can show half under it and be tapped by mistake; while it shows, the page gets room to scroll clear of it. */
-#toasts:has(.toast) { background: var(--bg); padding: 6px 0; pointer-events: auto; }
+/* Dec 2 (Isabella): no strip any more: the container is see-through and lets taps through; only the toast pill shows and takes taps.
+   The page still gets room to scroll clear of it (below). */
+#toasts:has(.toast) { background: none; padding: 0; pointer-events: none; }
+/* Dec 2 (tester's qa-walk): the container is only as wide as its toasts, centred, so the area it takes is the toasts'
+   own; ui.js placeToasts() moves it off any button or field it would cover */
+#toasts { left: 50%; right: auto; transform: translateX(-50%); width: max-content; max-width: 92vw; }
+/* only when no free place exists: flush on the tab bar, in its colour, so nothing shows (or takes a tap) under the toast */
+#toasts.docked { left: 0; right: 0; transform: none; width: auto; max-width: none; background: var(--card); padding: 6px 0; pointer-events: auto; }
 body:has(#toasts .toast) .app { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
 /* QA-1: with a popup open, toasts sit at the top, so a tap meant for the popup's Add / Save / Cancel can't land on a toast's Undo */
 body.sheet-open #toasts { top: max(8px, env(safe-area-inset-top)); bottom: auto; }
@@ -560,3 +567,39 @@ input.vh, .vh { position: absolute !important; left: 0; top: 0; width: 1px !impo
 /* W4-A3: in the past-day and Away banners the links keep their 40 px tap area but sit on the text's line */
 .banner.past, .banner.away { display: flex; flex-wrap: wrap; align-items: center; column-gap: .3em; padding-top: 0; padding-bottom: 0; }
 .dfl .nw { white-space: nowrap; } /* W4b: the date itself never breaks */
+/* Isabella (Dec 2): the search ✕ — a 40 px round button inside the box on the right, only while there is text */
+.srch { position: relative; } .srch input { padding-right: 46px !important; width: 100%; box-sizing: border-box; }
+.srch input::-webkit-search-cancel-button { display: none; -webkit-appearance: none; }
+.srch .search { margin-top: 0; } .srch:has(.search) { margin-top: 10px; }
+.sx { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border: none; border-radius: 20px; background: none; color: var(--dim); font-size: 1rem; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.sx:hover, .sx:focus-visible { color: var(--accent-dark); }
+.srch input:placeholder-shown + .sx { display: none; }
+/* Dec 2 (Isabella): "↩ Today" lives in the day picker row on a past day; the row is always 40 px tall so nothing moves */
+#daypicker { height: 40px; } #daypicker[hidden] { display: none; } /* WB-2 */ #daypicker .dlab { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+#daypicker .dtoday { font-size: .9rem; font-weight: 700; color: var(--accent-dark); background: var(--accent-soft); border-radius: 20px; padding: 0 12px; min-height: 40px; min-width: 44px; flex: none; }
+#daypicker .dsep { color: var(--dim); } #daypicker .dday { overflow: hidden; text-overflow: ellipsis; }
+/* WB-3: History's "Today" button sits at the end of the calendar's key row, a 40 px tap target */
+.hcal .hkey:has(.htoday) { align-items: center; }
+.hkey .htoday { margin-left: auto; min-height: 40px; min-width: 64px; font-weight: 700; color: var(--accent-dark); }
+.hkey .htoday:disabled { opacity: .45; cursor: default; }
+/* WB-5 (Isabella): on a laptop the page stays full width; only History's month calendar stops growing (phone unchanged) */
+@media (min-width: 701px) { .hcal .hgrid, .hcal .hkey { max-width: 560px; margin-left: auto; margin-right: auto; } }
+/* WB-11: a weekday with no data yet is grey, never red */
+.ibar.nodata .il, .ibar.nodata .v { color: var(--dim); font-weight: 400; } .ibar.nodata .it i { background: transparent; }
+/* I (Dec 2): jump to a date. The day picker's date and History's month title are buttons that look like the text they were */
+#daypicker .djump { font: inherit; color: inherit; padding: 0 4px; min-width: 0; min-height: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline dotted var(--dim); text-underline-offset: 4px; }
+.hmonth .hmtitle { background: none; border: none; font: inherit; color: var(--accent-dark); min-height: 40px; padding: 0 8px; cursor: pointer; }
+.jsheet .jhead { margin: 4px 0 10px; } .jsheet .jhead b { font-size: 1.05rem; color: var(--accent-dark); }
+.jsheet .jtitle { background: none; border: none; font: inherit; color: var(--accent-dark); min-height: 40px; padding: 0 8px; cursor: pointer; white-space: nowrap; flex: 1; min-width: 0; } /* the arrows sit at the popup's fixed edges, so a longer month name never moves them */
+.jsheet .jhead > b { flex: 1; text-align: center; } .jsheet .jhead .opt { flex: none; }
+.jsheet .jblank { min-height: 40px; }
+.jsheet .jgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.jsheet .jwd { font-size: .75rem; color: var(--dim); padding: 2px 0; }
+.jsheet .jd { min-height: 40px; border-radius: 10px; border: 1px solid transparent; background: var(--card); color: var(--text); font-size: 1rem; cursor: pointer; }
+.jsheet .jd.now { border-color: var(--accent); } .jsheet .jd.on { background: var(--accent); color: #fff; }
+.jsheet .jd:disabled { opacity: .35; cursor: default; }
+.jsheet .jmonths { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.jsheet .jm { min-height: 44px; font-size: 1rem; } .jsheet .jm:disabled { opacity: .35; }
+/* Isabella (Dec 2): a timer's points boxes are typed only; the same soft pill, the same height, no − / + */
+.tstep.tonly { grid-template-columns: minmax(0, 1fr); } .tstep.tonly input { min-height: 40px; }
+.tstep.need { border-color: var(--danger, #dc2626); box-shadow: 0 0 0 2px rgba(220, 38, 38, .15); } /* Timer points 3: the box Start needs */
