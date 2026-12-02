@@ -343,7 +343,8 @@ function openJump(mode) {
   openSheet('<h3>' + (mode === 'month' ? 'Go to a month' : 'Go to a day') + '</h3><div id="jbox"></div><div class="btns"><button type="button" class="sec" data-jclose>Close</button>' +
     (mode === 'day' ? '<button type="button" class="sec" data-jtoday>Today</button>' : '') + '</div>');
   $('sheet').classList.add('jsheet');
-  const cal = jumpCal($('jbox'), { base: mode === 'month' ? S.hmonth || S.viewDay : S.viewDay, sel: S.viewDay, max: today(), months: mode === 'month', // future days and months greyed (I)
+  // P-BUG-7: History's month title opens on History's own day; future days and months greyed (I)
+  const cal = jumpCal($('jbox'), { base: mode === 'month' ? S.hmonth || S.hDay || today() : S.viewDay, sel: S.viewDay, max: today(), months: mode === 'month',
     onDay: k => { closeSheet(); setViewDay(k); },
     onMonth: (y, m) => { closeSheet(); S.hmonth = y + '-' + p2(m) + '-01'; S.hSel = false; renderHistory(); } }); // HIST-1: a new month clears the selection
   $('sheet').onclick = e => {
@@ -444,8 +445,10 @@ function histRow(r, stepsBy) {
     (e.note ? '<span class="hnote">📝 ' + esc(e.note) + '</span>' : '') + st + '</span>' + pts + '</button>';
 }
 function renderHistory() {
-  const p = $('pane-history'), vd = S.viewDay, td = today(), cat = S.hcat || 'all';
-  if (S.hLastView !== vd || !S.hmonth) { S.hLastView = vd; S.hmonth = vd.slice(0, 8) + '01'; S.hSel = true; } // the day picker sets the selected day
+  // P-BUG-7 (Isabella, 0.1.8): History keeps its own selected day (S.hDay, today when first opened); picking a day here
+  // never moves the Plan / Tasks / Metrics day, and their day picker doesn't move History's
+  const p = $('pane-history'), td = today(), vd = S.hDay = S.hDay && S.hDay <= td ? S.hDay : td, cat = S.hcat || 'all';
+  if (!S.hmonth) { S.hmonth = vd.slice(0, 8) + '01'; S.hSel = true; }
   const mp = C.parseDay(S.hmonth), canNext = S.hmonth < td.slice(0, 8) + '01', sk = historyStreak();
   const prevM = mp.m === 1 ? (mp.y - 1) + '-12-01' : C.dayKey(mp.y, mp.m - 1, 1), nextM = mp.m === 12 ? (mp.y + 1) + '-01-01' : C.dayKey(mp.y, mp.m + 1, 1);
   const month = C.historyMonth(S.db, mp.y, mp.m, cat), sel = S.hSel && vd.slice(0, 8) + '01' === S.hmonth ? vd : '';
@@ -2714,20 +2717,41 @@ function openExport(kind, keep) { // one popup for the report and the spreadshee
   if (!keep) { X.hideNames = false; X.hideCategories = false; } // Q9: the sharing boxes start off every time
   const R = [['week', 'This week'], ['month', 'This month'], ['d30', 'Last 30 days'], ['year', 'This year'], ['all', 'All time'], ['custom', 'From / To']];
   const P = { totals: 'Totals', streaks: 'Streaks', top: 'Top tasks', cats: 'Category split', calendar: 'Calendar', notes: 'Notes' };
-  const [f, t] = exportRange(X.range, X.from, X.to);
-  openSheet('<h3>' + (kind === 'report' ? '📄 Export a report' : '📊 Export a spreadsheet') + '</h3><label>Dates</label><div class="opts xrange">' + R.map(([k, l]) => '<button type="button" class="opt' + (X.range === k ? ' on' : '') + '" data-xr="' + k + '">' + l + '</button>').join('') + '</div>' +
+  // 0.1.8 (Isabella): Report has a "Habit tracker" style: one plan, From / To days, a box per task per day
+  const habit = kind === 'report' && X.style === 'habit';
+  if (habit && (!X.plan || (X.plan !== 'today' && !C.live(S.db.plans[X.plan] || {})))) X.plan = 'today';
+  if (habit && !X.hfrom) { X.hfrom = td.slice(0, 8) + '01'; X.hto = td; }
+  const [f, t] = habit ? [X.hfrom, X.hto] : exportRange(X.range, X.from, X.to);
+  const lists = [{ id: 'today', name: "What's on today" }].concat(C.plansList(S.db));
+  openSheet('<h3>' + (kind === 'report' ? '📄 Export a report' : '📊 Export a spreadsheet') + '</h3>' +
+    (kind === 'report' ? '<label>Style</label><div class="opts xstyle"><button type="button" class="opt' + (habit ? '' : ' on') + '" data-xs="summary">Summary</button><button type="button" class="opt' + (habit ? ' on' : '') + '" data-xs="habit">Habit tracker</button></div>' : '') +
+    (habit ? '<label>Plan</label><div class="opts xplan">' + lists.map(p => '<button type="button" class="opt' + (X.plan === p.id ? ' on' : '') + '" data-xpl="' + esc(p.id) + '">' + esc(p.name) + '</button>').join('') + '</div>' +
+      '<label>Dates</label><div class="awgrid"><label>From<input type="date" id="x_from" max="' + td + '" value="' + f + '"></label><label>To<input type="date" id="x_to" max="' + td + '" data-after="x_from" value="' + t + '"></label></div>' +
+      '<div class="hint">A printable page: a row per task, a box per day, filled when it was done. Up to a month per page.</div><div id="x_err"></div>'
+    : '<label>Dates</label><div class="opts xrange">' + R.map(([k, l]) => '<button type="button" class="opt' + (X.range === k ? ' on' : '') + '" data-xr="' + k + '">' + l + '</button>').join('') + '</div>' +
     (X.range === 'custom' ? '<div class="awgrid"><label>From<input type="date" id="x_from" max="' + td + '" value="' + f + '"></label><label>To<input type="date" id="x_to" max="' + td + '" data-after="x_from" value="' + t + '"></label></div>' : '<div class="hint">' + esc(C.fmtDay(f, td)) + ' to ' + esc(C.fmtDay(t, td)) + '</div>') +
     (kind === 'report' ? '<label>Include</label>' + C.REPORT_PARTS.map(k => '<label class="chk"><input type="checkbox" data-xi="' + k + '"' + (X.include.indexOf(k) >= 0 ? ' checked' : '') + '> ' + P[k] + '</label>').join('') : '') +
     '<label>For sharing</label><label class="chk"><input type="checkbox" id="x_hn"' + (X.hideNames ? ' checked' : '') + '> Hide task names (for sharing)</label><label class="chk"><input type="checkbox" id="x_hc"' + (X.hideCategories ? ' checked' : '') + '> Hide categories (for sharing)</label>' +
-    '<div class="hint">Your task names and categories are included unless you tick these.</div><div id="x_err"></div>' +
+    '<div class="hint">Your task names and categories are included unless you tick these.</div><div id="x_err"></div>') +
     '<div class="btns"><button class="sec" data-xg="cancel">Cancel</button><button class="pri" data-xg="go">Export</button></div>');
-  const read = () => { if ($('x_from')) { X.from = $('x_from').value; X.to = $('x_to').value; } X.hideNames = $('x_hn').checked; X.hideCategories = $('x_hc').checked;
+  const read = () => {
+    if (habit) { X.hfrom = $('x_from').value; X.hto = $('x_to').value; return; }
+    if ($('x_from')) { X.from = $('x_from').value; X.to = $('x_to').value; } X.hideNames = $('x_hn').checked; X.hideCategories = $('x_hc').checked;
     if (kind === 'report') X.include = [...$('sheet').querySelectorAll('[data-xi]')].filter(c => c.checked).map(c => c.dataset.xi); };
   $('sheet').onclick = e => {
+    const st = e.target.closest('[data-xs]'); if (st) { read(); X.style = st.dataset.xs; return openExport(kind, true); }
+    const pl = e.target.closest('[data-xpl]'); if (pl) { read(); X.plan = pl.dataset.xpl; return openExport(kind, true); }
     const r = e.target.closest('[data-xr]'); if (r) { read(); X.range = r.dataset.xr; if (X.range === 'custom' && !X.from) { X.from = f; X.to = t; } return openExport(kind, true); }
     const g = e.target.closest('[data-xg]'); if (!g) return;
     if (g.dataset.xg === 'cancel') return closeSheet();
-    read(); const [a, b] = exportRange(X.range, X.from, X.to);
+    read();
+    if (habit) {
+      const a = X.hfrom, b = X.hto;
+      if (!a || !b || a > b) { $('x_err').innerHTML = '<div class="banner err">The start date must be on or before the end date.</div>'; return; }
+      const m = C.habitTracker(S.db, X.plan, a, b); if (!m) return;
+      closeSheet(); return openHabitReport(m);
+    }
+    const [a, b] = exportRange(X.range, X.from, X.to);
     if (!a || !b || a > b) { $('x_err').innerHTML = '<div class="banner err">The start date must be on or before the end date.</div>'; return; }
     const o = { hideNames: X.hideNames, hideCategories: X.hideCategories, include: X.include };
     closeSheet();
@@ -2760,6 +2784,65 @@ function openReport(m) { // Q7: a page in a new tab with Print / Save as PDF; if
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' })), w = window.open(url, '_blank');
   if (!w) { download('done-report-' + m.from + '-to-' + m.to + '.html', html, 'text/html;charset=utf-8'); toast('📄 Report saved as a file (the browser blocked a new tab)'); }
   else toast('📄 Report opened in a new tab');
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
+}
+// 0.1.8 (Isabella): the habit tracker page, bullet-journal style: landscape, one page per calendar month (rows repeated), a row
+// per task (name on the left), a column per day (day number + weekday letter). Box: filled in the task's category colour when
+// done, a dot when partly done, a dash when skipped / Not today / Away, grey when not scheduled, empty when due and not done.
+// 0.1.8 colours (Isabella): the boxes use one lavender for done for every task (habitHtml); each task's name dot keeps a
+// clear tone of its category's own hue
+const HABIT_DEEP = { growth: '#c9952a', home: '#3c9f68', work: '#5577d4' };
+// 0.1.8 look (Isabella: "make it prettier"): bullet-journal style. Dotted paper, the plan name in the theme accent, a month
+// name with a thin accent rule, rounded boxes with gaps, weekend columns tinted, today's column outlined, alternating rows.
+function habitHtml(m) {
+  const td = today(), fmt = d => C.fmtDay(d, '0000'), WL = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+  const acc = (getComputedStyle(document.documentElement).getPropertyValue('--accent-dark') || '').trim() || '#7c3aed';
+  const we = d => { const w = C.weekday(d); return w === 0 || w === 6; };
+  const cls = d => (we(d) ? ' we' : '') + (d === td ? ' tdy' : '');
+  // Isabella: one colour means finished for every task (a soft lavender of the theme purple); categories stay on the name dots
+  const tone = () => '--c:#d4c4fa;--d:#8a68dd';
+  const box = (s, cat, d) => '<td class="b ' + s + cls(d) + '"><i class="bx" style="' + tone(cat) + '"></i></td>';
+  const sample = (s, cat) => '<i class="bx ' + s + '" style="' + tone(cat) + '"></i>';
+  let h = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Done! habit tracker ' + esc(m.name) + ' ' + esc(m.from) + ' to ' + esc(m.to) + '</title><style>' +
+    ':root{--acc:' + acc + '}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@page{size:landscape;margin:12mm}' +
+    'body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#1f2937;margin:0;padding:32px 36px;line-height:1.3;background-color:#fffdf8;background-image:radial-gradient(rgba(120,113,108,.22) .9px,transparent 1px);background-size:14px 14px}' +
+    // fonts (Isabella: "better fonts"): system stacks only, no downloads, so the page works offline; a journal hand for the
+    // headings, a soft serif for the dates, the clean sans for names, day numbers (tabular) and the key
+    '.hand{font-family:Noteworthy,"Bradley Hand","Segoe Print","Chalkboard SE",cursive,sans-serif}' +
+    'h1{color:var(--acc);margin:0;font-size:2.1rem;font-weight:700;letter-spacing:0;line-height:1.15}' + // the plan name in the journal hand (class "hand"; Isabella kept the old title font)
+    '.sub{color:#78716c;margin:2px 0 14px;font-size:.95rem;font-family:"Iowan Old Style",Georgia,serif;font-style:italic}' +
+    'h2{font-size:1.35rem;margin:10px 0 8px;color:#292524;font-weight:700;padding-bottom:4px;border-bottom:1.5px solid var(--acc);display:inline-block;min-width:12em}' +
+    'th.d{font-variant-numeric:tabular-nums}' +
+    '.pg{break-inside:avoid;page-break-inside:avoid;overflow-x:auto}.pg+.pg{break-before:page;page-break-before:always}' +
+    'table.ht{border-collapse:separate;border-spacing:2px;table-layout:fixed;min-width:max-content}th,td{padding:0;text-align:center;border:none}' +
+    'th.nm,td.nm{text-align:left;width:12em;max-width:12em;padding:2px 8px 2px 4px;font-size:.74rem;color:#292524}td.nm{display:table-cell}td.nm .nn{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:break-word}' +
+    'td.nm .cd{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px}th.nm{font-size:.7rem;color:#78716c;font-weight:600}' +
+    'th.d{width:1.55rem;min-width:1.55rem;line-height:1.05;font-size:.66rem;font-weight:700;color:#44403c;border-radius:4px;padding:2px 0}th.d small{display:block;font-weight:500;color:#a8a29e;font-size:.58rem}' +
+    'th.we,td.we{background:rgba(124,58,237,.06)}th.tdy{color:var(--acc);box-shadow:inset 0 0 0 1.5px var(--acc)}td.tdy .bx{box-shadow:0 0 0 1.5px var(--acc)}' +
+    'tr.alt td.nm{background:rgba(120,113,108,.07)}td.b{height:1.55rem;border-radius:5px}tr.alt td.b:not(.we){background:rgba(120,113,108,.05)}' +
+    '.bx{display:inline-block;box-sizing:border-box;width:1.15rem;height:1.15rem;border-radius:4px;border:1.2px solid #c7c2bd;background:#fff;vertical-align:middle;position:relative}' +
+    'td.done .bx,.bx.done{background:var(--c);border-color:color-mix(in srgb,var(--d) 55%,var(--c))}' +
+    'td.part .bx,.bx.part{background:#f3eefe;border-color:#cbb9f6}' +
+    'td.part .bx::after,.bx.part::after{content:"";position:absolute;left:50%;top:50%;width:.42rem;height:.42rem;margin:-.21rem 0 0 -.21rem;border-radius:50%;background:var(--d)}' +
+    'td.skip .bx::after,.bx.skip::after{content:"";position:absolute;left:28%;right:28%;top:50%;height:1.5px;margin-top:-.75px;border-radius:1px;background:#a8a29e}' +
+    'td.off .bx,.bx.off{border-color:#e7e5e4;background:repeating-linear-gradient(135deg,#f5f5f4 0 3px,#e7e5e4 3px 4.5px)}' +
+    '.key{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:10px 0 4px;font-size:.72rem;color:#57534e}.key span{display:inline-flex;align-items:center;gap:5px}.key .bx{width:.9rem;height:.9rem}' +
+    'button{font:inherit;padding:8px 16px;border-radius:10px;border:none;background:var(--acc);color:#fff;cursor:pointer;margin-bottom:10px}' +
+    '@media (max-width:600px){body{padding:16px}}@media print{button{display:none}body{padding:0;background-image:radial-gradient(rgba(120,113,108,.16) .8px,transparent 1px)}.pg{overflow:visible}}</style></head><body>' +
+    '<button onclick="print()">🖨 Print / Save as PDF</button><h1 class="hand">' + esc(m.name) + '</h1><p class="sub">Habit tracker · ' + esc(fmt(m.from)) + ' to ' + esc(fmt(m.to)) + '</p>';
+  m.months.forEach(mo => {
+    h += '<section class="pg"><h2 class="hand">' + C.MONTH_LONG[mo.m - 1] + ' ' + mo.y + '</h2><table class="ht"><tr><th class="nm">Task</th>' + mo.days.map(d => '<th class="d' + cls(d) + '">' + +d.slice(8) + '<small>' + WL[C.weekday(d)] + '</small></th>').join('') + '</tr>' +
+      (mo.rows.length ? mo.rows.map((r, i) => '<tr' + (i % 2 ? ' class="alt"' : '') + '><td class="nm" title="' + esc(r.name) + '"><span class="nn"><span class="cd" style="background:' + (HABIT_DEEP[r.category] || acc) + '"></span>' + esc(r.name) + '</span></td>' + r.boxes.map((s, j) => box(s, r.category, mo.days[j])).join('') + '</tr>').join('')
+        : '<tr><td class="nm" colspan="' + (mo.days.length + 1) + '">No tasks in this plan.</td></tr>') + '</table>' +
+      '<div class="key"><span>' + sample('done') + ' done</span><span>' + sample('part', C.CATS[0]) + ' partly done</span><span>' + sample('skip') + ' skipped, not today, or away</span><span>' + sample('off') + ' not scheduled</span><span>' + sample('empty') + ' not done</span></div></section>';
+  });
+  return h + '</body></html>';
+}
+function openHabitReport(m) { // like openReport: a new tab with Print; a file when the browser blocks the tab
+  const html = habitHtml(m); S.lastReport = html;
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' })), w = window.open(url, '_blank');
+  if (!w) { download('done-habits-' + m.from + '-to-' + m.to + '.html', html, 'text/html;charset=utf-8'); toast('📄 Habit tracker saved as a file (the browser blocked a new tab)'); }
+  else toast('📄 Habit tracker opened in a new tab');
   setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
 function downloadBackup() { // Q5: a Beta backup file Import can read back; no device settings, nothing secret
@@ -3108,8 +3191,8 @@ function onClick(e) {
   }
   if (t.closest('[data-jump]')) return openJump('day'); // I
   if (t.closest('[data-hjump]')) return openJump('month'); // I
-  if (t.closest('[data-htoday]')) { S.hmonth = null; S.hSel = true; return setViewDay(today()); } // WB-3: back to today's month, today selected
-  const hd = t.closest('[data-hday]'); if (hd) { S.hSel = true; return setViewDay(hd.dataset.hday); } // HX-5: a square picks the day
+  if (t.closest('[data-htoday]')) { S.hmonth = null; S.hSel = true; S.hDay = today(); return renderHistory(); } // WB-3: back to today's month, today selected
+  const hd = t.closest('[data-hday]'); if (hd) { S.hSel = true; S.hDay = hd.dataset.hday; return renderHistory(); } // HX-5: a square picks History's day (P-BUG-7: not the app's viewed day)
   const hm = t.closest('[data-hmonth]'); if (hm) { S.hmonth = hm.dataset.hmonth; S.hSel = false; return renderHistory(); } // HIST-1: changing month clears the selection
   const hc = t.closest('[data-hcat]'); if (hc) { S.hcat = hc.dataset.hcat; return renderHistory(); } // HIST-5/6: kept in memory, All on reload
   const he = t.closest('#pane-history [data-hentry]'); if (he) return openEntryEdit(he.dataset.hentry, () => render()); // HIST-19: the shared popup

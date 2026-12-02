@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.7'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
+const VERSION = '0.1.8'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -280,6 +280,10 @@ function groupsList(db, type) {
   const seen = {};
   Object.values(db.tasks).forEach(t => {
     if (!live(t) || t.archived || !t.group || (type && t.type !== type)) return;
+    // Change 11 (Isabella, 0.1.8): a group shows only while one of its tasks shows on the Tasks tab, so a finished one-time
+    // task no longer keeps it alive either. One rule from the tasks: the group record (name, colour) is never deleted, so
+    // restoring, unarchiving or undoing brings it back as it was.
+    if (t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id))) return;
     const k = groupKey(t.group); if (!seen[k]) seen[k] = groupInfo(db, t.group).name;
   });
   return Object.values(seen).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
@@ -1695,6 +1699,7 @@ function completeDayState(db, day, o) {
   Object.keys(held).forEach(id => lists.push(() => savedPlanFinished(db, id, Array.isArray(held[id]) ? held[id] : [], day)));
   if (!lists.length) return 'none';
   const rs = lists.map(f => f());
+  if (rs.every(r => r.n === 0) && !metricsOn(db, day).length) return 'none'; // nothing to finish and no check-in: not green, stepped over (0.1.8)
   const ok = rs.every(r => r.done) && (!(o && o.needTasks) || rs.some(r => r.n > 0)) && (o && o.metrics === false || dayRatings(db, day).all);
   return ok ? 'complete' : 'incomplete';
 }
@@ -2221,6 +2226,50 @@ function reportModel(db, from, to, opts) { // E2: what the printable report show
   return m;
 }
 
+// ---------------------------------------------------------------- 0.1.8 habit tracker report (Isabella): one plan, a box per task per day
+const HABIT_STATES = ['done', 'part', 'skip', 'off', 'empty'];
+function todayMembers(db, day) { // the tasks on What's on today that day: its snapshot when the day has one (PLAN-35), else the list
+  const snap = db.snaps['daysnap:' + day];
+  return snap && live(snap) ? snap.members.slice() : todayList(db, day).main.slice();
+}
+/** One box: 'done' (done that day; a goal task = the day's goal met, dayDone, the rule History and the plans use), 'part'
+ *  (something logged towards it that day, under target), 'skip' (skipped, Not today, or an Away day), 'off' (not scheduled:
+ *  before the task existed, a recurring task between due days, a plan not running that day, not on What's on today that day,
+ *  a one-time task already finished), else 'empty' (due, not done). */
+function habitBox(db, listId, t, day) {
+  if (!t || !live(t)) return 'off';
+  const created = createdDayOf(db, t);
+  if (created && day < created) return 'off';
+  if (dayDone(db, t, day)) return 'done';
+  if (hasMark(db, t.id, day, 'skip') || hasMark(db, t.id, day, 'hide') || awayOn(db, day)) return 'skip';
+  if (listId === 'today') { if (todayMembers(db, day).indexOf(t.id) < 0) return 'off'; }
+  else {
+    const p = db.plans[listId];
+    if (!p || !planActiveOn(p, day) || (p.createdDay && p.createdDay > day)) return 'off';
+    if (t.type === 'recurring' && !dueAtStart(db, t, day, true, true)) return 'off';
+    if (t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(day, -1)))) return 'off';
+  }
+  return contributions(db, t.id, day, day).some(c => (c.minutes || 0) + (c.seconds || 0) + (c.count || 0) > 0) ? 'part' : 'empty';
+}
+/** The tracker for one list and a range: rows are the plan's tasks (for What's on today every task on it on any day in the
+ *  range), columns the days, split into one page per calendar month. */
+function habitTracker(db, listId, from, to) {
+  const isToday = listId === 'today', plan = isToday ? null : db.plans[listId];
+  if (!isToday && !live(plan)) return null;
+  let ids = [];
+  if (isToday) { for (let d = from; d <= to; d = addDays(d, 1)) todayMembers(db, d).forEach(id => { if (ids.indexOf(id) < 0) ids.push(id); }); }
+  else ids = planRowsOf(db, listId).map(r => r.taskId);
+  const tasks = ids.map(id => db.tasks[id]).filter(t => t && live(t) && !t.archived);
+  const months = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const key = d.slice(0, 7); let m = months[months.length - 1];
+    if (!m || m.key !== key) months.push(m = { key, y: +d.slice(0, 4), m: +d.slice(5, 7), days: [] });
+    m.days.push(d);
+  }
+  months.forEach(m => { m.rows = tasks.map(t => ({ taskId: t.id, name: t.name, category: t.category, boxes: m.days.map(d => habitBox(db, listId, t, d)) })); });
+  return { name: isToday ? "What's on today" : plan.name, from, to, months };
+}
+
 const api = {
   VERSION, APP_NAME, STORAGE, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
   esc, rid, iso, clone,
@@ -2236,7 +2285,7 @@ const api = {
   FACES, FACE_WORDS, metricsList, convertMetrics, addMetric, renameMetric, moveMetric, archiveMetric, unarchiveMetric, deleteMetric, metricsOn, ratingOf, setRating, clearRating, dayRatings,
   metricStats, faceOf, trend, metricMonth, pairsFor, pearson, strengthOf, linkSentence, strongestLinks,
   insRule, insightsAverage, byWeekday, byCategory, localHour, isBackdated, byTimeBlock, BLOCKS, convertTechs, techsList, addTechUse, addTech, deleteTech, deleteTechUse,
-  backupFile, EXPORT_COLS, exportRows, toCsv, REPORT_PARTS, reportModel,
+  backupFile, EXPORT_COLS, exportRows, toCsv, REPORT_PARTS, reportModel, HABIT_STATES, habitBox, habitTracker,
   THEMES, CAT_COLORS_BY_THEME, THEME_LABELS, seasonalTheme, resolveTheme, themeVars,
   awayOn, activeAway, nextAway, startAway, changeAway, endAway, cancelAway, awayCounts, welcomeDue, markWelcomed, taskStreak,
   DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, seedDec2Badges, timerEarnsWhenDone, timerAsksDone, autoTodayOf, autoTodayDefault, BADGES_DEC2, needsSeed, afterChange, softDelete,
