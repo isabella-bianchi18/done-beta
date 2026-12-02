@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.6'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
+const VERSION = '0.1.7'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -400,7 +400,7 @@ function hasPoints(task) { const p = task.points || {}; return (p.mode === 'fixe
 function makeEntry(db, f, now) {
   const d = now || new Date();
   const e = { id: rid('e'), kind: f.kind, at: iso(d), tz: -d.getTimezoneOffset(), day: f.day, deletedAt: null };
-  ['taskId', 'sessionId', 'name', 'category', 'taskType', 'minutes', 'seconds', 'count', 'unit', 'points', 'done', 'originalDay', 'source', 'note', 'fin', 'rate', 'pomo', 'workSeconds', 'breakSeconds', 'workedAt', 'ptsSet']
+  ['taskId', 'sessionId', 'name', 'category', 'taskType', 'minutes', 'seconds', 'count', 'unit', 'points', 'done', 'originalDay', 'source', 'note', 'fin', 'rate', 'pomo', 'workSeconds', 'breakSeconds', 'workedAt', 'ptsSet', 'phases']
     .forEach(k => { if (f[k] != null && f[k] !== '') e[k] = f[k]; });
   if (e.points == null) e.points = 0;
   if (e.done == null) e.done = 0;
@@ -531,9 +531,9 @@ function recurPlain(task, cs, day, created) { // created: the day the task was m
   const dueIn = task.cadenceDays - daysBetween(last, day);
   return { due: dueIn <= 0, dueIn, never: false };
 }
-function dueAtStart(db, task, day) { // for the day snapshot: was it on that day's list when the day began?
-  if (task.archived || !live(task) || hasMark(db, task.id, day, 'skip') || hasMark(db, task.id, day, 'hide')) return false;
-  if (task.type !== 'one-time' && typeof task.autoToday === 'boolean') { // H: her own choice for this task; adding or removing by hand still works
+function dueAtStart(db, task, day, evenHidden, byType) { // for the day snapshot: was it on that day's list when the day began? (evenHidden: as if not Not today, Change 8; byType: ignore her "automatically" choice, Change 9)
+  if (task.archived || !live(task) || hasMark(db, task.id, day, 'skip') || (!evenHidden && hasMark(db, task.id, day, 'hide'))) return false;
+  if (!byType && task.type !== 'one-time' && typeof task.autoToday === 'boolean') { // H: her own choice for this task; adding or removing by hand still works
     if (!task.autoToday) return false;
     if (task.type === 'evergreen') return true; // every day, like a daily task
   }
@@ -771,6 +771,7 @@ function editEntry(db, entryId, f, now) {
       next.day = day; next.at = iso(moment); next.tz = -moment.getTimezoneOffset();
       if (next.originalDay === day) delete next.originalDay;
       if (next.loggedAt === next.at) delete next.loggedAt;
+      if (Array.isArray(next.phases)) next.phases = next.phases.map(x => Object.assign({}, x, { at: iso(new Date(Date.parse(x.at) + moved)) })); // 0.1.7: phases move with it
     }
   }
   if (!sess && !bonus) { // HX-6: amounts
@@ -1053,7 +1054,7 @@ function dailyAchievements(db, day) {
   const cats = new Set(done.map(e => e.category).filter(Boolean));
   const got = {
     early: done.some(e => { const h = localHour(e); return !isBackdated(topOf(db, e), rh) && localDayOf(e) === day && h >= rh && h < 9; }), // Q4
-    hattrick: tasksDoneOn(db, day) >= 3, plan: planDone(db, day), // Q5: the metrics check-in doesn't count here; a past day reads its snapshot, like a complete day
+    hattrick: tasksDoneOn(db, day) >= 3, plan: completeDayState(db, day, { metrics: false, needTasks: true }) === 'complete', // 0.1.7: every list that must be finished that day; Q5: the metrics check-in doesn't count here; a past day reads its snapshot, like a complete day
     focus: focus >= 3600, checkin: ms.length > 0 && dayRatings(db, day).all, sweep: CATS.every(c => cats.has(c))
   };
   return DAILY_ACH.filter(a => a[0] !== 'checkin' || ms.length).map(([key, icon, name, desc]) => ({ key, icon, name, desc, earned: got[key] }));
@@ -1092,8 +1093,9 @@ function badgeStatus(db, today) { // Q1: always worked out from the history, so 
     let cur = 0, total = 0, d = es.length ? es[0].day : today;
     const at = (key, n, v) => { if (v >= n && !firstDay[key]) firstDay[key] = d; };
     for (; d <= today; d = addDays(d, 1)) {
-      if (isCompleteDay(db, d)) { cur++; total++; at('week', 7, cur); at('consistency', 30, cur); at('fortnight', 14, cur); at('fullmoon', 60, cur); at('centurion', 100, total); continue; }
-      if (d === today || awayOn(db, d)) continue;
+      const cs = completeDayState(db, d);
+      if (cs === 'complete') { cur++; total++; at('week', 7, cur); at('consistency', 30, cur); at('fortnight', 14, cur); at('fullmoon', 60, cur); at('centurion', 100, total); continue; }
+      if (d === today || awayOn(db, d) || cs === 'none') continue; // 0.1.7: a day no list counts is stepped over
       cur = 0;
     }
   }
@@ -1104,9 +1106,11 @@ function badgeStatus(db, today) { // Q1: always worked out from the history, so 
       if (!(sec > 0)) return;
       work += sec; if (work >= 36000 && !firstDay.deepwork) firstDay.deepwork = e.day;
       if (sec >= 7200 && !firstDay.marathon) firstDay.marathon = e.day;
-      // shortcut: work phases are not stored, so a Pomodoro entry counts its work seconds in whole work lengths; store phase ends if this proves off
+      // 0.1.7: an entry with phase records counts its work phases that reached their full set length. shortcut: entries saved
+      // before 0.1.7 have no phases, so those still count their work seconds in whole work lengths (an estimate)
       const len = e.pomo ? +String(e.pomo).split('/')[0] : 0;
-      if (len > 0) { tomatoes += Math.floor(sec / (len * 60)); if (tomatoes >= 25 && !firstDay.tomato) firstDay.tomato = e.day; }
+      const n = Array.isArray(e.phases) ? e.phases.filter(x => x && x.type === 'work' && x.len > 0 && x.sec >= x.len).length : len > 0 ? Math.floor(sec / (len * 60)) : 0;
+      if (n > 0) { tomatoes += n; if (tomatoes >= 25 && !firstDay.tomato) firstDay.tomato = e.day; }
     });
   }
   { // Dec 2 badges built on the daily achievements: every day with entries or ratings
@@ -1253,9 +1257,9 @@ function completeStreak(db, today, opts) { // HIST-2: complete days in a row; an
   let first = today; Object.values(db.entries).forEach(e => { if (live(e) && e.day < first) first = e.day; });
   let cur = 0, longest = 0;
   for (let d = first; d <= today; d = addDays(d, 1)) {
-    const complete = isCompleteDay(db, d);
-    if (complete) { cur++; if (cur > longest) longest = cur; continue; }
-    if (d === today || away(d)) continue;
+    const cs = completeDayState(db, d);
+    if (cs === 'complete') { cur++; if (cur > longest) longest = cur; continue; }
+    if (d === today || away(d) || cs === 'none') continue; // 0.1.7: a day no list must be finished on is stepped over
     cur = 0;
   }
   return { current: cur, longest };
@@ -1300,6 +1304,10 @@ function dayChange(db, now) {
     const members = todayList(db, prev).main.slice().sort(); // PLAN-35: the day's "What's on today", hand edits included
     const id = 'daysnap:' + prev;
     if (!db.snaps[id]) touch(db, 'snaps', { id, day: prev, members, deletedAt: null }, now);
+    // 0.1.7: which "must finish" saved plans counted on the finished day and the tasks each held, so editing or deleting a
+    // plan later doesn't change that day; whether they were done stays live (a late tick still turns the day green)
+    const pid = 'planres:' + prev;
+    if (!db.snaps[pid]) touch(db, 'snaps', { id: pid, day: prev, plans: savedPlanTasks(db, prev), deletedAt: null }, now);
   }
   const wd = weekday(today);
   if (wd === 6 || wd === 0) {
@@ -1522,8 +1530,12 @@ function todayList(db, day) {
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
   const main = [], also = [], hand = {}, edits = {};
   Object.values(db.dayEdits).forEach(x => { if (live(x) && x.day <= day && (x.op === 'add' || x.op === 'remove')) (edits[x.taskId] = edits[x.taskId] || []).push(x); });
+  // Change 8 (Isabella, 0.1.7): a task that is Not today for this day is placed where it would be (dueAtStart evenHidden), in
+  // its usual order, then taken out of the main list and Also available into `sleep` (shown at the very bottom), whether it was
+  // marked during the day or at the reset. Unmarking it puts it straight back in its place. Skip is unchanged.
   tasks.forEach(t => {
-    const e = dayEditOf(db, day, t.id), due = dueAtStart(db, t, day);
+    if (hasMark(db, t.id, day, 'skip')) return; // 0.1.7 (Isabella): a skipped task leaves What's on today and Also available however it got there (hand-added and removed ones too)
+    const e = dayEditOf(db, day, t.id), due = dueAtStart(db, t, day, true);
     if (e && e.op === 'remove') { // P-BUG-3 (Isabella, replaces MR-37's "a hand-added one leaves"): any task taken out of today goes to "Also available" for the day, so it can be added back
       if (!(t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(day, -1))))) also.push(t.id);
       return;
@@ -1531,12 +1543,17 @@ function todayList(db, day) {
     const c = e && e.op === 'add' ? e : !due && carriedAdd(db, t, day, edits[t.id]); // MR-37 (restored, P-BUG-5): a hand-added task stays every day until done
     if (c) hand[t.id] = c.at;
     if (due || c) { main.push(t.id); return; }
-    if (t.type !== 'one-time') return;
+    // Change 9 (Isabella, 0.1.7): "Add to What's on today automatically: No" puts a daily or recurring task in Also available on
+    // the days its type would have added it (not skipped, sleeping or done that day), one tap from today; never in the list itself
+    if (t.type !== 'one-time') { if (t.autoToday === false && t.type !== 'evergreen' && dueAtStart(db, t, day, true, true) && !(t.sleepUntil && t.sleepUntil > day) && !dayDone(db, t, day)) also.push(t.id); return; }
     const before = contributions(db, t.id, addDays(day, -1));
-    if (oneTimeFinished(t, before) || (t.sleepUntil && t.sleepUntil > day) || hasMark(db, t.id, day, 'skip') || hasMark(db, t.id, day, 'hide')) return;
+    if (oneTimeFinished(t, before) || (t.sleepUntil && t.sleepUntil > day) || hasMark(db, t.id, day, 'skip')) return;
     if (lastDayEdit(edits[t.id], day) === 'remove') return; // P-BUG-5: removed on an earlier day, it stays out of "Also available" until she adds it again
     also.push(t.id); // PLAN-39
   });
+  // Change 8: Not today tasks leave both lists for `sleep`, main ones first, each in its own order. W4: no "Also available"
+  // on an Away day, so none of its tasks sleep there either.
+  const hid = id => hasMark(db, id, day, 'hide'), split = m => ({ main: m.filter(id => !hid(id)), also: awayOn(db, day) ? [] : also.filter(id => !hid(id)), sleep: m.filter(hid).concat(awayOn(db, day) ? [] : also.filter(hid)) });
   // hand-added tasks go after the automatic ones, in the order they were added
   const auto = main.filter(id => !hand[id]), added = main.filter(id => hand[id]).sort((a, b) => (hand[a] < hand[b] ? -1 : 1));
   // WB-20: "Also available" in her own order (alsoOrder on the task, kept and synced like plan order); tasks never moved keep their place after it
@@ -1545,9 +1562,9 @@ function todayList(db, day) {
   const out = auto.concat(added), ord = id => (dayEditOf(db, day, id) || {}).order;
   if (out.some(id => ord(id) != null)) { // PLAN-26: a hand reorder of the day's list; tasks it doesn't cover keep their place after it
     const placed = out.filter(id => ord(id) != null).sort((a, b) => ord(a) - ord(b));
-    return { main: placed.concat(out.filter(id => ord(id) == null)), also: awayOn(db, day) ? [] : also };
+    return split(placed.concat(out.filter(id => ord(id) == null)));
   }
-  return { main: out, also: awayOn(db, day) ? [] : also }; // W4 (AWAY-9, PLAN-42): no "Also available" on an Away day; a due one-time task stays in the main list
+  return split(out); // W4 (AWAY-9, PLAN-42): no "Also available" on an Away day; a due one-time task stays in the main list
 }
 /** MR-37: a task added by hand on an earlier day carries over each day until it's done (on a day before this one) or
  *  removed. Returns that "add" record, or null. `list` holds the task's add / remove records up to `day`. */
@@ -1628,8 +1645,62 @@ function moveToPlan(db, fromId, toId, taskId, day, now) {
 }
 /** PLAN-33..36: complete when everything in that day's main list is done that day; an empty list never is.
  *  A finished day's list comes from its snapshot (PLAN-35), plus any hand edits made to it afterwards. */
-function isCompleteDay(db, day) { return planDone(db, day) && dayRatings(db, day).all; } // MX-4: and the metrics check-in
-function planDone(db, day) { // Plan complete (Q5): everything in that day's What's on today done; no metrics check-in
+/** 0.1.7 Change 7 (Isabella): each list's "Must finish for a complete day", day by day. The list of changes [{from, on}] lives
+ *  on the plan (`mustFrom`) and, for What's on today, in settings (`todayMustFrom`); a day uses the latest change on or before
+ *  it, else the default (on for What's on today, off for saved plans), so turning it on or off never changes a past day. */
+function mustOn(list, day, dflt) {
+  let v = dflt, at = '';
+  (Array.isArray(list) ? list : []).forEach(x => { if (x && x.from <= day && x.from >= at) { at = x.from; v = !!x.on; } });
+  return v;
+}
+function listMust(db, listId, day) { return listId === 'today' ? mustOn(db.settings.todayMustFrom, day, true) : mustOn((db.plans[listId] || {}).mustFrom, day, false); }
+function setListMust(db, listId, on, day, now) { // the change takes effect on `day` (the current day); a same-day change replaces the earlier one
+  const rec = listId === 'today' ? db.settings : db.plans[listId];
+  if (!rec || (listId !== 'today' && !live(rec))) return null;
+  const key = listId === 'today' ? 'todayMustFrom' : 'mustFrom';
+  const list = (Array.isArray(rec[key]) ? rec[key] : []).filter(x => x && x.from !== day).concat({ from: day, on: !!on }).sort((a, b) => (a.from < b.from ? -1 : 1));
+  return update(db, listId === 'today' ? 'settings' : 'plans', listId === 'today' ? 'settings' : listId, { [key]: list }, now);
+}
+/** The ONE complete-day rule (PLAN-33 as changed by 0.1.7): 'complete' when every list that must be finished that day and is
+ *  scheduled that day is finished (and the metrics check-in, MX-4, unless o.metrics === false); 'none' when no list counts that
+ *  day (not green; streaks step over it like an incomplete Away day); otherwise 'incomplete'. A saved plan is scheduled on its
+ *  run days (any day for a one-off plan) from the day it was made; a finished plan has at least one row, all ticked that day.
+ *  A finished day's saved plans and their tasks come from the 'planres:<day>' record made when the day ended (like PLAN-35's
+ *  list); whether each task was done is always worked out from that day's entries. */
+function savedPlanTasks(db, day) { // {planId: [taskId]} for every saved plan that must be finished and runs that day: the tasks it held (not Not today ones)
+  const out = {};
+  Object.values(db.plans).forEach(p => {
+    if (!live(p) || !listMust(db, p.id, day) || !planActiveOn(p, day) || (p.createdDay && p.createdDay > day)) return;
+    const v = planView(db, p.id, day); out[p.id] = v ? v.rows.map(r => r.taskId) : [];
+  });
+  return out;
+}
+/** Is a saved plan finished on a day, given the tasks it held then? "Done" is worked out live from that day's entries, so a
+ *  late tick or a deleted entry still changes the day; the plan's own rule (its window, a plan goal) when the plan and the row
+ *  still exist, otherwise the task's own rule for the day. A deleted task counts for nothing either way. */
+function savedPlanFinished(db, planId, ids, day) {
+  const v = live(db.plans[planId]) ? planView(db, planId, day) : null, row = id => v && v.rows.find(r => r.taskId === id);
+  const held = ids.filter(id => live(db.tasks[id]));
+  return { n: held.length, done: held.every(id => { const r = row(id); return r ? r.done : dayDone(db, db.tasks[id], day); }) }; // an empty list is finished (0.1.7)
+}
+/** Isabella (0.1.7): an empty "must finish" list never blocks a green day, so a day whose checked lists are all empty is green
+ *  by the metrics check-in alone. o.needTasks also asks for at least one task in them (the "Plan complete" daily achievement,
+ *  which a day with nothing on its lists shouldn't earn). */
+function completeDayState(db, day, o) {
+  const lists = [];
+  if (listMust(db, 'today', day)) lists.push(() => planDoneOf(db, day));
+  // a finished day reads the saved plans' tasks recorded when it ended (dayChange); a day without a record (today, and days
+  // before 0.1.7, when no saved plan counted) works them out from the plans as they are
+  const rec = db.snaps['planres:' + day], held = rec && live(rec) && rec.plans ? rec.plans : savedPlanTasks(db, day);
+  Object.keys(held).forEach(id => lists.push(() => savedPlanFinished(db, id, Array.isArray(held[id]) ? held[id] : [], day)));
+  if (!lists.length) return 'none';
+  const rs = lists.map(f => f());
+  const ok = rs.every(r => r.done) && (!(o && o.needTasks) || rs.some(r => r.n > 0)) && (o && o.metrics === false || dayRatings(db, day).all);
+  return ok ? 'complete' : 'incomplete';
+}
+function isCompleteDay(db, day) { return completeDayState(db, day) === 'complete'; } // MX-4: and the metrics check-in
+function planDone(db, day) { const r = planDoneOf(db, day); return r.n > 0 && r.done; } // Plan complete (Q5): a non-empty What's on today all done
+function planDoneOf(db, day) { // {n, done}: that day's What's on today, its size and whether everything in it is done (empty = done, 0.1.7)
   const snap = db.snaps['daysnap:' + day];
   let ids = snap && live(snap) ? snap.members.slice() : todayList(db, day).main;
   if (snap && live(snap)) Object.values(db.dayEdits).forEach(e => {
@@ -1638,7 +1709,7 @@ function planDone(db, day) { // Plan complete (Q5): everything in that day's Wha
     if (e.op === 'remove') ids = ids.filter(id => id !== e.taskId);
   });
   ids = ids.filter(id => live(db.tasks[id]));
-  return ids.length > 0 && ids.every(id => todayRow(db, day, id).done); // a day's goal on a row counts (morning round)
+  return { n: ids.length, done: ids.every(id => todayRow(db, day, id).done) }; // a day's goal on a row counts (morning round)
 }
 /** Where a plan row's window starts (PLD-2, PLD-3): today for an every-day plan; the latest repeat day for a
  *  plan with chosen days (so its off days keep the last ticks); the day it was added for a one-off plan. */
@@ -1650,16 +1721,21 @@ function planWindowStart(plan, row, day) {
   return nextActiveDay(plan, day);
 }
 /** One plan on one day: its rows with done / plan-goal progress (PLAN-6, PLAN-7, PLAN-20..23). */
-function planView(db, planId, day) {
+// P-BUG-6 (0.1.7, Isabella): `today` is the real day. On a PAST day a row whose window hadn't begun yet (a one-off plan's row
+// added later, or a chosen-days plan's off day, whose MR-47 window is its next run day) uses that day itself, so whatever was
+// done that day is crossed off, as on "What's on today". Today and future days keep MR-47 ("how the day will start").
+function planView(db, planId, day, today) {
   const plan = db.plans[planId];
   if (!live(plan)) return null;
-  const rows = [];
+  const rows = [], sleep = [];
   planRowsOf(db, planId).forEach(r => {
     const t = db.tasks[r.taskId];
     if (!live(t) || t.archived) return; // DET-22 / MN-8: a deleted task is in no plan; Undo brings its rows back as they were
-    const start = planWindowStart(plan, r, day);
+    let start = planWindowStart(plan, r, day);
+    if (today && day < today && start > day) start = day; // P-BUG-6
     if (r.clearedDay && r.clearedDay >= start && r.clearedDay <= day) return; // PLAN-16: cleared until the next refill
     if (plan.kind === 'repeat' && t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(start, -1)))) return; // PLAN-19
+    if (hasMark(db, t.id, day, 'hide')) { sleep.push({ taskId: t.id, done: false, sleep: true, start }); return; } // Change 8: Not today sleeps at the bottom, outside done/total
     const cs = contributions(db, t.id, day, start);
     let done, current = null;
     if (r.planGoal) { current = valueOf(t, cs); done = current >= r.planGoal.target; } // PLAN-21/22: this plan only
@@ -1671,7 +1747,7 @@ function planView(db, planId, day) {
     else { done = false; for (let d = start; d <= day && !done; d = addDays(d, 1)) done = dayDone(db, t, d); }
     rows.push({ taskId: t.id, done, goal: r.planGoal, current, start });
   });
-  return { plan, rows, done: rows.filter(x => x.done).length, total: rows.length };
+  return { plan, rows, sleep, done: rows.filter(x => x.done).length, total: rows.length };
 }
 /** Morning round: a goal for a task on "What's on today", for that day only. Empty or 0 removes it. */
 function setTodayGoal(db, day, taskId, target, now) {
@@ -1691,12 +1767,12 @@ function todayView(db, day) { // "What's on today" in the same shape, plus "Also
   const L = todayList(db, day), row = id => todayRow(db, day, id);
   const rows = L.main.map(row).filter(r => !(r.done && (dayEditOf(db, day, r.taskId) || {}).hidden)); // PLD-5: cleared done rows are not drawn
   const ck = dayRatings(db, day); // MX-4: the metrics check-in, not a task row (PLAN-12)
-  return { rows, also: L.also.map(row), done: rows.filter(x => x.done).length, total: rows.length, checkin: ck.total ? { rated: ck.rated, total: ck.total, done: ck.all } : null };
+  return { rows, also: L.also.map(row), sleep: L.sleep.map(id => ({ taskId: id, done: false, sleep: true })), done: rows.filter(x => x.done).length, total: rows.length, checkin: ck.total ? { rated: ck.rated, total: ck.total, done: ck.all } : null };
 }
 /** PLAN-29: Clear done / Clear all. Repeating plans hide the rows until the next refill; one-off plans remove them
  *  (kept 7 days in Recently cleared, PLAN-30); "What's on today" takes them out for that day. */
 function clearPlan(db, planId, mode, day, now, cat) { // cat: the category filter on screen, so only visible rows are cleared (review SF5)
-  const v = planId === 'today' ? todayView(db, day) : planView(db, planId, day);
+  const v = planId === 'today' ? todayView(db, day) : planView(db, planId, day, dayFor(new Date(now || Date.now()), db.settings.resetHour)); // P-BUG-6: as on screen
   if (!v) return [];
   const rows = v.rows.filter(r => (mode === 'all' || r.done) && (!cat || cat === 'all' || (db.tasks[r.taskId] || {}).category === cat)), ids = rows.map(r => r.taskId);
   rows.forEach(r => {
@@ -1752,7 +1828,7 @@ function timerStart(f, nowMs) { // f: {mode:'stopwatch'|'pomo', taskId, name, ra
   const work = Math.max(1, Math.round(+f.work || 25)), brk = Math.max(1, Math.round(+f.brk || 5));
   return { v: 1, mode, taskId: f.taskId || null, name: String(f.name || '').trim(), rate, startedAt: nowMs, paused: false, ptsOverride: f.ptsOverride == null || f.ptsOverride === '' ? null : Math.max(0, Math.round(+f.ptsOverride) || 0),
     segs: [{ start: nowMs, end: null, phase: 'work' }],
-    pomo: mode === 'pomo' ? { work, brk, phase: 'work', len: work, phaseStart: nowMs } : null };
+    pomo: mode === 'pomo' ? { work, brk, phase: 'work', len: work, phaseStart: nowMs, log: [] } : null }; // log: finished phases (0.1.7)
 }
 function timerPause(st, nowMs) {
   if (st.paused) return st;
@@ -1795,9 +1871,23 @@ function shortenOffer(st, nowMs) { // Skip before the end: the same rule, at lea
   const sec = Math.max(1, x.sec);
   return sec < x.normal * 60 ? { minutes: sec / 60, sec, normal: x.normal } : null;
 }
+/** 0.1.7 (Isabella, Dec 2): each Pomodoro phase is saved with the session: {type 'work'|'break', at (its start, ISO), sec (time
+ *  spent in it, pauses left out), len (its set length in seconds, after any longer/shorter offer)}; over = sec - len when > 0.
+ *  A phase with no time at all is left out. A timer started before 0.1.7 has no log, so it saves no phases (none are invented). */
+function phaseRecord(st, nowMs) {
+  const p = timerPhase(st, nowMs);
+  return p && p.sec >= 1 ? { type: p.phase, at: iso(new Date(st.pomo.phaseStart)), sec: p.sec, len: p.lenSec } : null;
+}
+function timerPhases(st, nowMs) { // the finished phases plus the current one; `stopped` when Stop cut it short of its set length
+  if (!st.pomo || !Array.isArray(st.pomo.log)) return null;
+  const cur = phaseRecord(st, nowMs), out = st.pomo.log.slice();
+  if (cur) { if (cur.sec < cur.len) cur.stopped = true; out.push(cur); }
+  return out.length ? out : null;
+}
 function timerSwitch(st, nowMs, nextLen) { // Skip to Break / Skip Break / Start break / Let's go! (TMR-13..15); also resumes
   if (!st.pomo) return st;
-  const s = clone(st);
+  const s = clone(st), done = phaseRecord(st, nowMs);
+  if (done && Array.isArray(s.pomo.log)) s.pomo.log.push(done);
   if (!s.paused) s.segs[s.segs.length - 1].end = nowMs;
   const next = s.pomo.phase === 'work' ? 'break' : 'work';
   s.pomo.phase = next; s.pomo.len = Math.max(1 / 60, Math.round((+nextLen || (next === 'work' ? s.pomo.work : s.pomo.brk)) * 60) / 60); s.pomo.phaseStart = nowMs; // len in minutes, to the second
@@ -1835,7 +1925,8 @@ function timerFinish(db, st, o, now) {
     points: st.ptsOverride != null ? (done || !task ? st.ptsOverride : 0) : ratePts + fixed + countPts, done,
     ptsSet: (st.ptsOverride != null && !!(done || !task)) || null, // W3-A1: only a number she typed is "set by you"
     rate: st.rate ? st.rate.amount + '/' + st.rate.per : null, // TMR-19 (was lost behind the comment above it)
-    pomo: st.pomo ? st.pomo.work + '/' + st.pomo.brk : null, workSeconds: st.pomo ? t.workSec : null, breakSeconds: st.pomo ? t.breakSec : null
+    pomo: st.pomo ? st.pomo.work + '/' + st.pomo.brk : null, workSeconds: st.pomo ? t.workSec : null, breakSeconds: st.pomo ? t.breakSec : null,
+    phases: timerPhases(st, nowMs) // 0.1.7
   }, now);
   return { ok: true, entry: e, workSec: t.workSec, breakSec: t.breakSec, points: e.points };
 }
@@ -1862,7 +1953,7 @@ function fmtLong(sec) { // TMR-10: "1 hour 25 minutes", never "85 minutes"
 // A task's own clock is the work time since it became current (pauses and breaks never count). Saved as one session entry
 // plus one task entry per task worked on, the shape the import already uses (PTMR-10), on the day the session started.
 function planTimerStart(db, listId, day, f, nowMs) { // PTMR-2: the not-done rows, in the plan's order
-  const v = listId === 'today' ? todayView(db, day) : planView(db, listId, day);
+  const v = listId === 'today' ? todayView(db, day) : planView(db, listId, day, dayFor(new Date(nowMs), db.settings.resetHour));
   if (!v) return null;
   const queue = v.rows.filter(r => !r.done && live(db.tasks[r.taskId])).map(r => r.taskId);
   if (!queue.length) return null;
@@ -1936,7 +2027,7 @@ function planTimerFinish(db, st, now) {
     .filter(x => x.task && (x.it.sec >= 1 || x.it.done || x.it.count));
   if (t.workSec < 1 && !rows.some(x => x.it.done || x.it.count)) return { ok: false, reason: 'empty', workSec: t.workSec };
   const sess = makeEntry(db, { kind: 'session', day, name: s.name, minutes: Math.floor(t.workSec / 60) || null, seconds: t.workSec % 60 || null,
-    pomo: s.pomo ? s.pomo.work + '/' + s.pomo.brk : null, workSeconds: t.workSec, breakSeconds: s.pomo ? t.breakSec : null, points: 0 }, now);
+    pomo: s.pomo ? s.pomo.work + '/' + s.pomo.brk : null, workSeconds: t.workSec, breakSeconds: s.pomo ? t.breakSec : null, points: 0, phases: timerPhases(s, nowMs) }, now);
   const out = rows.map(x => {
     // Timer points 4 (Isabella, Dec 2): each task saves exactly the "+N pts" its line showed (planItemPoints), no carried fractions
     const pts = planItemPoints(x.task, x.it);
@@ -2157,8 +2248,8 @@ const api = {
   isOldMarker, convertOld, previewImport, topLevelEntries,
   plansList, planActiveOn, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
   todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, alsoMove, moveToPlan, recentlyCleared, putBack, todayView,
-  timerStart, taskWorth, doneBonus, timerAutoPoints, timerPoints, timerSetPoints, planTimerSetPoints, timerPause, timerResume, timerTotals, timerPhase, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
-  setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, clearPlan, dayDone
+  timerStart, taskWorth, doneBonus, timerAutoPoints, timerPoints, timerSetPoints, planTimerSetPoints, timerPause, timerResume, timerTotals, timerPhase, timerPhases, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
+  setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, completeDayState, listMust, setListMust, clearPlan, dayDone
 };
 root.DoneCore = api;
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

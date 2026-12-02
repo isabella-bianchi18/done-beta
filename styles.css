@@ -63,6 +63,7 @@ main { padding: 0; }
 
 /* + Add task is the old dashed .abtn; Quick Log a muted button */
 .topbtns { display: flex; gap: 8px; margin: 12px 0 4px; }
+.archlist { margin-top: 12px; } /* 0.1.7: the Archived list (no buttons above it) starts as far below the search bar as the normal list */
 .add { flex: 2; padding: 14px; border-radius: var(--radius); border: 2px dashed var(--accent); background: transparent; color: var(--accent-dark); font-size: 1rem; font-weight: 600; cursor: pointer; }
 .quick { flex: 1 0 auto; white-space: nowrap; padding: 10px 10px; /* QA-1 F3: "⚡ Quick Log" stays on one line at 320 px; + Add task takes the rest */ border-radius: 10px; border: none; background: var(--neutral); color: var(--dim); font-size: .9rem; font-weight: 600; cursor: pointer; }
 
@@ -80,6 +81,13 @@ h4.rest { font-size: .9rem; color: var(--dim); }
 .card { position: relative; background: var(--accent-soft); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: pointer; }
 .card.tint-growth { background: var(--growth-tint); } .card.tint-home { background: var(--home-tint); } .card.tint-work { background: var(--work-tint); }
 .card.resting { opacity: .7; }
+/* Change 10 (0.1.7): the date fields' calendar is a second popup over the form (same look as "Go to a day"), under toasts */
+#sheet2-bg { z-index: 44; } #sheet2 { z-index: 45; }
+/* Change 8 (0.1.7): a Not today task at the bottom of a plan: one line, dimmed like a resting card (MR-32), no tick; the name
+   shrinks with an ellipsis, the marker on the right edge never does. 44 px tall, a whole-row tap target. */
+.psleep { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 2px 0 52px; border-top: 1px solid var(--border); opacity: .7; cursor: pointer; }
+.psleep .nm { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.psleep .rback { flex: none; margin-left: auto; white-space: nowrap; font-size: .85rem; font-weight: 600; color: var(--accent-dark); }
 .ck { width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--success); background: transparent; color: var(--success); font-size: 1rem; cursor: pointer; flex: none; display: flex; align-items: center; justify-content: center; padding: 0; }
 .ck:active { background: var(--success-soft); color: #fff; }
 .ck.ck-none { border-style: dotted; border-color: var(--dim); cursor: default; }
@@ -124,21 +132,13 @@ nav button.on::after { content: ''; position: absolute; bottom: 0; left: 25%; ri
 .group .drag-placeholder { margin-left: 17px; }
 
 /* toasts: the old pill toast with a yellow Undo */
-#toasts { position: fixed; left: 0; right: 0; bottom: 89px; z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
-/* Review should-fix 1: over the page, a toast sits on a strip in the page colour, just above the bottom tabs, so no
-   card button can show half under it and be tapped by mistake; while it shows, the page gets room to scroll clear of it. */
-/* Dec 2 (Isabella): no strip any more: the container is see-through and lets taps through; only the toast pill shows and takes taps.
-   The page still gets room to scroll clear of it (below). */
-#toasts:has(.toast) { background: none; padding: 0; pointer-events: none; }
-/* Dec 2 (tester's qa-walk): the container is only as wide as its toasts, centred, so the area it takes is the toasts'
-   own; ui.js placeToasts() moves it off any button or field it would cover */
-#toasts { left: 50%; right: auto; transform: translateX(-50%); width: max-content; max-width: 92vw; }
-/* only when no free place exists: flush on the tab bar, in its colour, so nothing shows (or takes a tap) under the toast */
-#toasts.docked { left: 0; right: 0; transform: none; width: auto; max-width: none; background: var(--card); padding: 6px 0; pointer-events: auto; }
-body:has(#toasts .toast) .app { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
-/* QA-1: with a popup open, toasts sit at the top, so a tap meant for the popup's Add / Save / Cancel can't land on a toast's Undo */
-body.sheet-open #toasts { top: max(8px, env(safe-area-inset-top)); bottom: auto; }
-body.sheet-open #toasts:has(.toast) { background: none; padding: 0; pointer-events: none; }
+/* 0.1.7 (Isabella, Dec 2; replaces the free-spot / docked rule and QA-1's "at the top with a popup open"): every toast shows
+   in ONE fixed spot, bottom-centred just above the tab bar (above the timer bar while one runs), on the phone and the
+   laptop. It never moves and may cover what is under it while it shows. It sits over the page AND over popups (60 > 40/41;
+   0.1.7 correction), so a message from inside a popup is readable and its Undo can be tapped.
+   The container is see-through and lets taps through; only the toast pill takes taps. */
+#toasts { position: fixed; left: 50%; right: auto; transform: translateX(-50%); width: max-content; max-width: 92vw; bottom: 89px; z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; background: none; padding: 0; }
+body:has(#toasts .toast) .app { padding-bottom: calc(170px + env(safe-area-inset-bottom)); } /* room to scroll the page clear of it */
 .toast { max-width: 92vw; pointer-events: auto; background: var(--text); color: var(--bg); padding: 12px 20px; border-radius: 25px; font-size: .85rem; font-weight: 500; box-shadow: 0 4px 12px rgba(0, 0, 0, .12); display: flex; gap: 10px; align-items: center; }
 .toast button { background: var(--warn-soft); color: #000; border: none; padding: 6px 12px; border-radius: 12px; font-weight: 700; font-size: .8rem; cursor: pointer; }
 
@@ -164,6 +164,7 @@ body.sheet-open #toasts:has(.toast) { background: none; padding: 0; pointer-even
 .inlog .btns { margin-top: 10px; }
 
 .opts { display: flex; gap: 6px; flex-wrap: wrap; }
+.inl + .opts[data-key="goalP"] { margin-top: 10px; } /* 0.1.7 (Isabella): the goal box and its period chips get the form's field gap (a label's 10 px) */
 .opt { border: 2px solid transparent; background: var(--neutral); border-radius: 20px; padding: 6px 12px; font-size: .8rem; font-weight: 500; cursor: pointer; color: var(--text); }
 .opt.on { border-color: var(--accent-dark); font-weight: 700; background: var(--accent-soft); }
 .qf { margin-bottom: 6px; } .qf .opt { border: 1px solid var(--accent); background: var(--card); color: var(--accent-dark); font-weight: 600; border-radius: 6px; padding: 4px 10px; font-size: .75rem; }
@@ -269,6 +270,10 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
 .prow.done .ck { background: var(--success); color: #fff; }
 .prow .ck { width: 40px; height: 40px; font-size: 1rem; } /* A11: a 40 px tap target, like the app's other buttons */
 .ppill { font-size: .7rem; background: var(--accent-soft); color: var(--accent-dark); border-radius: 10px; padding: 2px 8px; white-space: nowrap; }
+/* 0.1.7 (Isabella): a row's goal and due line stack in a narrow right-hand column (goal on top), right-aligned and centred
+   on the row, so the name takes the rest; on a narrow phone a long goal wraps inside the column rather than squeezing the name */
+.prow .pside { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; flex: 0 1 auto; max-width: 36%; min-width: 0; text-align: right; }
+.prow .pside .ppill, .prow .pside .pdue { white-space: normal; overflow-wrap: break-word; max-width: 100%; }
 .ppill.own { background: transparent; color: var(--dim); box-shadow: inset 0 0 0 1px var(--border); } /* MR-25: the task's own goal, dimmer than a plan goal (old app) */
 .pcard h4.also { margin: 14px 2px 4px; font-size: .85rem; color: var(--dim); }
 .prow .inlog { flex-basis: 100%; }
@@ -318,7 +323,7 @@ body.sheet-open #tbar { z-index: 39; } /* qa-walk: under an open popup's backdro
 #tbar button { flex: none; border: none; background: rgba(255, 255, 255, .22); color: #fff; border-radius: 10px; width: 38px; height: 34px; font-size: .95rem; cursor: pointer; }
 body.has-timer .app { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
 body.has-timer:has(#toasts .toast) .app { padding-bottom: calc(230px + env(safe-area-inset-bottom)); }
-body.has-timer:not(.sheet-open) #toasts { bottom: 141px; }
+body.has-timer #toasts { bottom: 141px; } /* 0.1.7: just above the timer bar, popup open or not, so the spot never changes */
 /* Timers (slice 3, step 3.3): Pomodoro */
 .tphase.brk { background: #e0f2fe; color: #0369a1; } /* MR-55: the Pomodoro phase is the mode chip */
 .tover { text-align: center; font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent-dark); margin: 6px 0; }
@@ -359,7 +364,7 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 .pdue .due { color: var(--warn); font-weight: 600; } .pdue .over { color: var(--danger); font-weight: 600; }
 
 /* MR-29 (0.1.2): on phones the tabs sit 10 px higher (18 px under them, about a third of the 34 px home-indicator space); the timer bar and toasts move up with them */
-@media (max-width: 700px), (hover: none) { nav { padding-bottom: 18px; } #tbar { bottom: 95px; } #toasts { bottom: 99px; } body.has-timer:not(.sheet-open) #toasts { bottom: 151px; } }
+@media (max-width: 700px), (hover: none) { nav { padding-bottom: 18px; } #tbar { bottom: 95px; } #toasts { bottom: 99px; } body.has-timer #toasts { bottom: 151px; } }
 /* MR-38: a plan row's "☑ 2/5 steps" and its checklist sit on their own lines under the name */
 .prow .stepsbtn { flex-basis: calc(100% - 40px); min-width: 0; text-align: left; margin-left: 40px; padding-top: 0; }
 .prow .steplist { flex-basis: calc(100% - 40px); min-width: 0; margin: 0 0 2px 40px; }
@@ -430,6 +435,8 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 .hkid { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; background: none; border: none; color: var(--text); padding: 6px 0; cursor: pointer; min-width: 0; } .hkid .hmain b { font-size: .88rem; font-weight: 600; }
 .hdet { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 4px 10px; font-size: .85rem; margin-bottom: 8px; } .hdet > div { display: contents; } /* label and value are the two columns of one row (qa-walk: they overlapped when a value wrapped) */ .hdet span { color: var(--dim); } .hdet b { overflow-wrap: anywhere; }
 .hwhen input { min-width: 0; }
+/* 0.1.7: a Pomodoro session's phases in its popup, one line each, wrapping rather than cut off at 320 px */
+.hphases { margin: 6px 0 10px; list-style: none; padding: 0; font-size: .85rem; } .hphases li { padding: 3px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; } .hphases li:last-child { border-bottom: none; }
 
 /* ---------------------------------------------------------------- Metrics (metrics-prep 1.1-1.4) */
 .mxhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -160,46 +160,9 @@ function toast(msg, o) {
   };
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.innerHTML = ''; }, o.undo || o.action ? 10000 : 4000); // NAV-8
-  watchToasts();
 }
-/** Dec 2 (tester's qa-walk): a toast never covers a tappable control. It shows in its usual place unless a button, field
- *  or link is under it there; then it moves to the nearest free gap on the screen. It is checked again while it shows, as
- *  the page scrolls or redraws. With a popup open only the popup's controls count (the page is behind the backdrop). */
-let toastWatch = 0, toastTop = null;
-const TOAST_CTL = 'button, input, select, textarea, a';
-function watchToasts() {
-  placeToasts();
-  if (!toastWatch) toastWatch = setInterval(placeToasts, 200);
-}
-function placeToasts() {
-  const el = $('toasts'), pills = [...el.querySelectorAll('.toast')];
-  if (!pills.length) { el.style.top = el.style.bottom = el.style.marginLeft = ''; el.classList.remove('docked'); toastTop = null; clearInterval(toastWatch); toastWatch = 0; return; }
-  const sh = $('sheet'), open = sh.style.display === 'block', clip = open ? sh.getBoundingClientRect() : null;
-  const ctl = [...(open ? sh : document).querySelectorAll(TOAST_CTL)].filter(b => !b.closest('#toasts') && (open || !b.closest('#nav, #sheet'))).map(b => {
-    let r = b.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return null;
-    const cs = getComputedStyle(b); if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) return null;
-    if (clip) { r = { left: Math.max(r.left, clip.left), right: Math.min(r.right, clip.right), top: Math.max(r.top, clip.top), bottom: Math.min(r.bottom, clip.bottom) }; if (r.right <= r.left || r.bottom <= r.top) return null; }
-    return r;
-  }).filter(Boolean);
-  el.style.top = el.style.bottom = el.style.marginLeft = ''; el.classList.remove('docked'); // measure the usual place
-  const home = el.getBoundingClientRect().top, ps = [el.getBoundingClientRect()]; // the whole stack of toasts (the container is as wide as they are)
-  const top0 = Math.min(...ps.map(p => p.top)), bot0 = Math.max(...ps.map(p => p.bottom));
-  const nav = document.querySelector('nav'), floor = (nav && !open ? nav.getBoundingClientRect().top : window.innerHeight) - 4;
-  const lo = 8 - top0, hi = floor - bot0; // how far the pills may move up (negative) or down
-  const p0 = ps[0], vw = document.documentElement.clientWidth, dxs = [0, vw - 6 - p0.right, 6 - p0.left].filter((x, i, a) => a.indexOf(x) === i); // centred, then right, then left
-  const cover = (dx, dy) => { let a = 0; ps.forEach(p => ctl.forEach(r => { const ox = Math.min(p.right + dx, r.right) - Math.max(p.left + dx, r.left), oy = Math.min(p.bottom + dy, r.bottom) - Math.max(p.top + dy, r.top); if (ox > 0 && oy > 0) a += ox * oy; })); return a; };
-  const tries = toastTop ? [toastTop] : []; // stay put while that place is still free
-  const dys = [0]; for (let s = 8; s < window.innerHeight; s += 8) dys.push(-s, s);
-  dys.forEach(dy => dxs.forEach(dx => tries.push({ dx, dy: dy + home })));
-  let best = null, bestA = Infinity;
-  for (const t of tries) { const dy = t.dy - home; if (dy < lo || dy > Math.max(hi, 0)) continue; const a = cover(t.dx, dy); if (a < bestA) { best = t; bestA = a; } if (a === 0) break; }
-  // nowhere free (a phone screen full of ✓ buttons): it docks just above the tabs on the tab bar's own colour, so the
-  // buttons under it are hidden like those scrolled under the tab bar and none shows through for a mistaken tap
-  if (bestA > 0 && !open && nav) { el.classList.add('docked'); el.style.bottom = Math.max(0, window.innerHeight - nav.getBoundingClientRect().top) + 'px'; toastTop = null; return; }
-  if (best && (best.dx || best.dy !== home)) { toastTop = best; el.style.top = best.dy + 'px'; el.style.bottom = 'auto'; el.style.marginLeft = best.dx + 'px'; } else { toastTop = null; el.style.marginLeft = ''; }
-}
-window.addEventListener('scroll', () => { if (toastWatch) requestAnimationFrame(placeToasts); }, { passive: true });
-window.addEventListener('resize', () => { if (toastWatch) requestAnimationFrame(placeToasts); });
+// 0.1.7 (Isabella, Dec 2; replaces the toastfree-1253 free-spot and docking rule): every toast shows in one fixed spot,
+// bottom-centred just above the tab bar (styles.css #toasts). It may cover what is under it while it shows; it never moves.
 function buzz() { if (navigator.vibrate) navigator.vibrate(15); }
 
 // ---------------------------------------------------------------- themes, confetti and sounds (sync-prep T1/T2; THM-1..5, SET-2, SET-8)
@@ -297,7 +260,7 @@ function celebrate(o) { // THM-4: the theme's confetti and sound (the same with 
 // ---------------------------------------------------------------- sheets and menus
 function openSheet(html, onClose) {
   const sh = $('sheet'); sh.onclick = sh.oninput = sh.onchange = null; sh.className = 'sheet'; // a popup's own layout class (MR-54 picker) never carries over
-  document.body.classList.add('sheet-open'); // QA-1: toasts move to the top so they never cover the popup's buttons
+  document.body.classList.add('sheet-open'); // the timer bar goes under the backdrop (toasts stay in their bottom spot, over popups: 0.1.7)
   sh.innerHTML = html; sh.style.display = 'block'; $('sheet-bg').style.display = 'block';
   $('sheet').scrollTop = 0; S.onSheetClose = onClose || null;
 }
@@ -338,44 +301,85 @@ function renderBanners() {
 /** I (Dec 2, Isabella): jump to a date far back without many taps. 'day' (the day picker): a month calendar, its title opens
  *  a month / year grid. 'month' (History's month title): the month / year grid, picking a month shows it. Future days and
  *  months are greyed out, as the day picker can't go forward. */
-function openJump(mode) {
-  const td = today(), ty = +td.slice(0, 4), tm = +td.slice(5, 7), ws = S.db.settings.weekStart, p2 = n => String(n).padStart(2, '0');
-  const base = mode === 'month' ? S.hmonth || S.viewDay : S.viewDay, by = +base.slice(0, 4), bm = +base.slice(5, 7);
-  const J = { y: by, m: bm, view: mode === 'month' ? 'months' : 'days' };
+/** The jump calendar itself, shared by "Go to a day" and the task form's date fields (Change 10): a month grid (always 6 week
+ *  rows, so it never changes size) whose title opens a month / year grid. o: {base: the day whose month it opens on, sel: the
+ *  highlighted day, min / max: the first and last day that can be picked ('' = no limit), months: start on the month grid,
+ *  onDay(k), onMonth(y, m) (only with months: picking a month ends it)}. Returns a click handler for buttons inside `box`. */
+function jumpCal(box, o) {
+  const td = today(), ws = S.db.settings.weekStart, p2 = n => String(n).padStart(2, '0'), min = o.min || '', max = o.max || '';
+  const by = +o.base.slice(0, 4), bm = +o.base.slice(5, 7), J = { y: by, m: bm, view: o.months ? 'months' : 'days' };
+  const mi = (y, m) => y * 12 + m, last = (y, m) => y + '-' + p2(m) + '-' + p2(new Date(y, m, 0).getDate()), firstOf = (y, m) => y + '-' + p2(m) + '-01';
+  const monthOff = (y, m) => (max && firstOf(y, m) > max) || (min && last(y, m) < min); // nothing in that month can be picked
   const draw = () => {
     let h;
     if (J.view === 'months') {
-      h = '<div class="mhead jhead"><button type="button" class="opt" data-jy="-1" aria-label="Previous year">◀</button><b>' + J.y + '</b><button type="button" class="opt" data-jy="1" aria-label="Next year"' + (J.y >= ty ? ' disabled' : '') + '>▶</button></div>' +
-        '<div class="jmonths">' + C.MONTH_LONG.map((n, i) => '<button type="button" class="opt jm' + (J.y === by && i + 1 === bm ? ' on' : '') + '" data-jm="' + (i + 1) + '"' + (J.y * 12 + i + 1 > ty * 12 + tm ? ' disabled' : '') + '>' + n.slice(0, 3) + '</button>').join('') + '</div>';
+      h = '<div class="mhead jhead"><button type="button" class="opt" data-jy="-1" aria-label="Previous year"' + (min && J.y <= +min.slice(0, 4) ? ' disabled' : '') + '>◀</button><b>' + J.y + '</b><button type="button" class="opt" data-jy="1" aria-label="Next year"' + (max && J.y >= +max.slice(0, 4) ? ' disabled' : '') + '>▶</button></div>' +
+        '<div class="jmonths">' + C.MONTH_LONG.map((n, i) => '<button type="button" class="opt jm' + (J.y === by && i + 1 === bm ? ' on' : '') + '" data-jm="' + (i + 1) + '"' + (monthOff(J.y, i + 1) ? ' disabled' : '') + '>' + n.slice(0, 3) + '</button>').join('') + '</div>';
     } else {
-      const first = J.y + '-' + p2(J.m) + '-01', lead = ws === 'sun' ? C.weekday(first) : (C.weekday(first) + 6) % 7, dim = new Date(J.y, J.m, 0).getDate();
+      const first = firstOf(J.y, J.m), lead = ws === 'sun' ? C.weekday(first) : (C.weekday(first) + 6) % 7, dim = new Date(J.y, J.m, 0).getDate();
       const heads = (ws === 'sun' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0]).map(i => '<span class="jwd">' + WDS[i].slice(0, 2) + '</span>').join('');
       let cells = ''; for (let i = 0; i < lead; i++) cells += '<span></span>';
-      for (let n = 1; n <= dim; n++) { const k = J.y + '-' + p2(J.m) + '-' + p2(n); cells += '<button type="button" class="jd' + (k === S.viewDay ? ' on' : '') + (k === td ? ' now' : '') + '" data-jd="' + k + '"' + (k > td ? ' disabled' : '') + '>' + n + '</button>'; }
+      for (let n = 1; n <= dim; n++) { const k = J.y + '-' + p2(J.m) + '-' + p2(n); cells += '<button type="button" class="jd' + (k === o.sel ? ' on' : '') + (k === td ? ' now' : '') + '" data-jd="' + k + '"' + ((max && k > max) || (min && k < min) ? ' disabled' : '') + '>' + n + '</button>'; }
       for (let i = lead + dim; i < 42; i++) cells += '<span class="jblank"></span>'; // Dec 2 (Isabella): always 6 week rows, so the popup never changes size and the arrows stay put
-      h = '<div class="mhead jhead"><button type="button" class="opt" data-jmo="-1" aria-label="Previous month">◀</button><button type="button" class="jtitle" data-jview aria-label="Pick a month and year"><b>' + C.MONTH_LONG[J.m - 1] + ' ' + J.y + '</b> ▾</button>' +
-        '<button type="button" class="opt" data-jmo="1" aria-label="Next month"' + (J.y * 12 + J.m >= ty * 12 + tm ? ' disabled' : '') + '>▶</button></div><div class="jgrid">' + heads + cells + '</div>';
+      const prevOff = min && mi(J.y, J.m) <= mi(+min.slice(0, 4), +min.slice(5, 7)), nextOff = max && mi(J.y, J.m) >= mi(+max.slice(0, 4), +max.slice(5, 7));
+      h = '<div class="mhead jhead"><button type="button" class="opt" data-jmo="-1" aria-label="Previous month"' + (prevOff ? ' disabled' : '') + '>◀</button><button type="button" class="jtitle" data-jview aria-label="Pick a month and year"><b>' + C.MONTH_LONG[J.m - 1] + ' ' + J.y + '</b> ▾</button>' +
+        '<button type="button" class="opt" data-jmo="1" aria-label="Next month"' + (nextOff ? ' disabled' : '') + '>▶</button></div><div class="jgrid">' + heads + cells + '</div>';
     }
-    $('jbox').innerHTML = h;
+    box.innerHTML = h;
   };
+  { const v = J.view; J.view = 'days'; draw(); box.style.height = box.offsetHeight + 'px'; J.view = v; } // the month / year grid takes the same space
+  draw();
+  return b => { // true when the button was the calendar's own
+    if (b.dataset.jy) { J.y += +b.dataset.jy; draw(); return true; }
+    if (b.dataset.jmo) { const k = J.y * 12 + J.m - 1 + +b.dataset.jmo; J.y = Math.floor(k / 12); J.m = k % 12 + 1; draw(); return true; }
+    if ('jview' in b.dataset) { J.view = 'months'; draw(); return true; }
+    if (b.dataset.jm) { J.m = +b.dataset.jm; if (o.months && o.onMonth) { o.onMonth(J.y, J.m); return true; } J.view = 'days'; draw(); return true; }
+    if (b.dataset.jd) { o.onDay(b.dataset.jd); return true; }
+    return false;
+  };
+}
+function openJump(mode) {
+  const p2 = n => String(n).padStart(2, '0');
   openSheet('<h3>' + (mode === 'month' ? 'Go to a month' : 'Go to a day') + '</h3><div id="jbox"></div><div class="btns"><button type="button" class="sec" data-jclose>Close</button>' +
     (mode === 'day' ? '<button type="button" class="sec" data-jtoday>Today</button>' : '') + '</div>');
   $('sheet').classList.add('jsheet');
-  { const v = J.view; J.view = 'days'; draw(); $('jbox').style.height = $('jbox').offsetHeight + 'px'; J.view = v; } // the month / year grid takes the same space
-  draw();
+  const cal = jumpCal($('jbox'), { base: mode === 'month' ? S.hmonth || S.viewDay : S.viewDay, sel: S.viewDay, max: today(), months: mode === 'month', // future days and months greyed (I)
+    onDay: k => { closeSheet(); setViewDay(k); },
+    onMonth: (y, m) => { closeSheet(); S.hmonth = y + '-' + p2(m) + '-01'; S.hSel = false; renderHistory(); } }); // HIST-1: a new month clears the selection
   $('sheet').onclick = e => {
     const b = e.target.closest('button'); if (!b || b.disabled) return;
-    if (b.dataset.jy) { J.y += +b.dataset.jy; return draw(); }
-    if (b.dataset.jmo) { const k = J.y * 12 + J.m - 1 + +b.dataset.jmo; J.y = Math.floor(k / 12); J.m = k % 12 + 1; return draw(); }
-    if ('jview' in b.dataset) { J.view = 'months'; return draw(); }
-    if (b.dataset.jm) {
-      J.m = +b.dataset.jm;
-      if (mode === 'month') { closeSheet(); S.hmonth = J.y + '-' + p2(J.m) + '-01'; S.hSel = false; return renderHistory(); } // HIST-1: a new month clears the selection
-      J.view = 'days'; return draw();
-    }
-    if (b.dataset.jd) { closeSheet(); return setViewDay(b.dataset.jd); }
+    if (cal(b)) return;
     if ('jtoday' in b.dataset) { closeSheet(); return setViewDay(today()); }
     if ('jclose' in b.dataset) closeSheet();
+  };
+}
+/** Change 10 (Isabella, 0.1.7): the task form's Due date and Sleep until open the same calendar, as a second popup over the
+ *  form (so the form keeps what she typed). Future days can be picked; the input's min / max set the allowed range. */
+function calTitle(inp) { // the field's own name: data-cal, else the label around it or just before it
+  if (inp.dataset.cal) return inp.dataset.cal;
+  const own = inp.closest('label'), txt = el => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').replace(/\(optional\)/i, '').trim();
+  if (own && txt(own)) return txt(own);
+  let el = (inp.closest('.inl') || inp.parentElement.querySelector('.dayf') || inp).previousElementSibling;
+  while (el && el.tagName !== 'LABEL') el = el.previousElementSibling;
+  return el && txt(el) ? txt(el) : 'Pick a day';
+}
+function openDatePick(inp, title) {
+  const bg = $('sheet2-bg') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'sheet2-bg', className: 'sheet-bg sheet2-bg' }));
+  const sh = $('sheet2') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'sheet2', className: 'sheet jsheet sheet2' }));
+  sh.setAttribute('role', 'dialog'); sh.setAttribute('aria-modal', 'true');
+  linkMin(inp);
+  const td = today(), v = inp.value, close = () => { sh.style.display = bg.style.display = 'none'; sh.innerHTML = ''; };
+  const set = k => { inp.value = k; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); dayFieldSync(inp); };
+  sh.innerHTML = '<h3>' + esc(title) + '</h3><div id="jbox2"></div><div class="btns"><button type="button" class="sec" data-jclose>Close</button>' +
+    (!(inp.min && td < inp.min) && !(inp.max && td > inp.max) ? '<button type="button" class="sec" data-jtoday>Today</button>' : '') + '</div>';
+  sh.style.display = bg.style.display = 'block';
+  const cal = jumpCal($('jbox2'), { base: v || (inp.min && inp.min > td ? inp.min : td), sel: v, min: inp.min, max: inp.max, onDay: k => { set(k); close(); } });
+  bg.onclick = close;
+  sh.onclick = e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    if (cal(b)) return;
+    if ('jtoday' in b.dataset) { set(td); return close(); }
+    if ('jclose' in b.dataset) close();
   };
 }
 function setViewDay(d) {
@@ -399,7 +403,6 @@ function render() {
   else if (S.tab === 'more') renderMore();
   else if (S.tab === 'history') renderHistory(); // HX-5
   renderTimerBar();
-  if (toastWatch) placeToasts(); // the page just changed under a showing toast
 }
 
 // ---------------------------------------------------------------- History tab (HX-5, history-prep H5; HIST-1..9, 17, 18)
@@ -480,7 +483,7 @@ function planLabel(p) { // PLAN-5: what kind of plan it is
 }
 function planRowsShown(v) { // PLAN-2: the category filter applies to every plan and to the counts
   const cat = S.pcat || 'all', keep = r => cat === 'all' || (S.db.tasks[r.taskId] || {}).category === cat;
-  return { rows: v.rows.filter(keep), also: (v.also || []).filter(keep) };
+  return { rows: v.rows.filter(keep), also: (v.also || []).filter(keep), sleep: (v.sleep || []).filter(keep) };
 }
 const PERIOD_WORDS = { hour: 'this hour', day: 'today', week: 'this week', month: 'this month', year: 'this year', total: 'total' }; // the card's goal-bar words, shared with plan rows
 /** A7 (tester): the period word for the day being viewed, with its leading space. On a past day "today" is dropped
@@ -505,12 +508,19 @@ function planRowHtml(r, pid) {
   const due = rs ? '<span class="pdue' + (pill ? ' small' : '') + '">' + rs + '</span>' : '';
   return '<div class="prow' + (r.done ? ' done' : '') + '" data-prow="' + esc(t.id) + '" data-plan="' + esc(pid) + '">' +
     '<button class="ck" data-ck="' + esc(t.id) + '" aria-label="' + (r.done ? 'Done' : 'Tick') + '">✓</button>' +
-    '<span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span>' + pill + due + steps + '</div>';
+    '<span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span>' +
+    (pill || due ? '<span class="pside">' + pill + due + '</span>' : '') + steps + '</div>'; // 0.1.7 (Isabella): goal over due, in a column on the right
+}
+// Change 8 (Isabella, 0.1.7): a Not today task in a list it would normally be in: one dimmed line in the MR-32 look, the name
+// and "🚫 not today" on the right edge, no tick. It isn't a .prow, so it never drags or ticks; a tap opens task detail.
+function planSleepHtml(id) {
+  const t = S.db.tasks[id];
+  return '<div class="psleep" data-psleep="' + esc(id) + '" role="button" tabindex="0"><span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span><span class="rback">🚫 not today</span></div>';
 }
 function renderPlan() {
   const p = $('pane-plan'), day = S.viewDay, plans = C.plansList(S.db);
   if (S.ptab !== 'today' && !plans.some(x => x.id === S.ptab)) S.ptab = 'today';
-  const viewOf = id => (id === 'today' ? C.todayView(S.db, day) : C.planView(S.db, id, day));
+  const viewOf = id => (id === 'today' ? C.todayView(S.db, day) : C.planView(S.db, id, day, today())); // P-BUG-6: a past day crosses off what was done that day
   const left = id => planRowsShown(viewOf(id)).rows.filter(r => !r.done).length;
   const cats = [['all', 'All', ''], ...C.CATS.map(k => [k, C.CAT_LABEL[k], CAT_ICON[k] + ' '])];
   let h = '<div class="prow4">' + cats.map(([k, l, i]) => '<button class="chip' + ((S.pcat || 'all') === k ? ' on' : '') + (k !== 'all' ? ' c-' + k : '') + '" data-pcat="' + k + '"><b>' + i + esc(l) + '</b></button>').join('') + '</div>';
@@ -534,6 +544,7 @@ function renderPlan() {
       (v.checkin.done ? 'Metrics rated: ' + v.checkin.total + ' of ' + v.checkin.total : (day === today() ? 'Rate today\'s metrics: ' : 'Rate metrics for ' + esc(C.fmtDay(day, today())) + ': ') + v.checkin.rated + ' of ' + v.checkin.total + ' rated') + '</span></button>' : '') +
     '<button class="add padd" data-padd>+ Add tasks</button>';
   if (shown.also.length) h += '<h4 class="also">Also available</h4>' + shown.also.map(r => planRowHtml(r, 'also')).join(''); // PLAN-39
+  h += shown.sleep.map(r => planSleepHtml(r.taskId)).join(''); // Change 8: Not today tasks sleep at the very bottom
   const oldRow = p.querySelector('.ptabs'), keep = oldRow ? oldRow.scrollLeft : 0; // the tab row stays where she scrolled it
   p.innerHTML = h + '</section>';
   const newRow = p.querySelector('.ptabs'); if (newRow) newRow.scrollLeft = keep;
@@ -576,7 +587,7 @@ function openPlanRowSheet(taskId, pid) { // tap a row (not its ✓) or right-cli
 }
 function openDoneSheet(taskId, pid) { // PLAN-25: tapping the ✓ of a task that's already done
   const t = S.db.tasks[taskId]; if (!t) return;
-  const pv = pid && pid !== 'today' && pid !== 'also' ? C.planView(S.db, pid, S.viewDay) : null, row = pv && pv.rows.find(r => r.taskId === taskId);
+  const pv = pid && pid !== 'today' && pid !== 'also' ? C.planView(S.db, pid, S.viewDay, today()) : null, row = pv && pv.rows.find(r => r.taskId === taskId);
   const last = C.lastCompletionIn(S.db, taskId, row ? row.start : S.viewDay, S.viewDay); // review SF1: anywhere in the row's window (PLD-2, PLD-3)
   const when = last && last.day !== S.viewDay ? ' (' + C.fmtDay(last.day, today()) + ')' : '';
   openSheet('<h3>' + esc(t.name) + '</h3><p>This task is complete.</p>' +
@@ -635,7 +646,7 @@ function openPlanForm(planId) { // "+" tab (new) or ⋯ → Rename / Repeat days
 // phone's share sheet (navigator.share) on a touch screen, else copied to the clipboard, else shown in a box to copy by hand.
 function planShareText(pid) {
   const day = S.viewDay, now = new Date(), p = pid === 'today' ? null : S.db.plans[pid];
-  const v = pid === 'today' ? C.todayView(S.db, day) : C.planView(S.db, pid, day); if (!v) return '';
+  const v = pid === 'today' ? C.todayView(S.db, day) : C.planView(S.db, pid, day, today()); if (!v) return '';
   const tag = s => String(s).replace(/<[^>]*>/g, '');
   const lines = v.rows.map((r, i) => {
     const t = S.db.tasks[r.taskId], unit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times', bits = [];
@@ -664,6 +675,8 @@ function sharePlan(pid) {
 function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (every list)
   const p = planId === 'today' ? null : S.db.plans[planId]; if (planId !== 'today' && !p) return;
   openSheet('<h3>' + esc(p ? p.name : "What's on today") + '</h3>' +
+    // 0.1.7 Change 7 (Isabella): whether this list must be finished for a complete day; a change applies from today on
+    '<label class="chk"><input type="checkbox" id="pm_must"' + (C.listMust(S.db, planId, today()) ? ' checked' : '') + '> Must finish for a complete day</label>' +
     '<button class="sec wide" data-pm="share">🤖 Share plan with AI</button>' + // MR-52
     '<button class="sec wide" data-pm="clear-done">✔️ Clear done</button><button class="sec wide" data-pm="clear-all">🧹 Clear all</button>' +
     '<button class="sec wide" data-pm="cleared">🕘 Recently cleared</button>' +
@@ -682,10 +695,15 @@ function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (ev
     if (k === 'add') openPlanPicker(planId);
     if (k === 'delete') { S.ptab = 'today'; act('plan-delete', () => C.deletePlan(S.db, planId, new Date()), 'Deleted "' + p.name + '"'); }
   };
+  $('sheet').onchange = e => {
+    if (e.target.id !== 'pm_must') return;
+    const on = e.target.checked, name = p ? p.name : "What's on today";
+    act('plan-must', () => C.setListMust(S.db, planId, on, today(), new Date()), on ? '"' + name + '" must be finished for a complete day' : '"' + name + '" no longer needed for a complete day');
+  };
 }
 function clearList(pid, mode) { // PLAN-29: at once, with a toast and Undo
   const name = pid === 'today' ? "What's on today" : S.db.plans[pid].name;
-  const cat = S.pcat || 'all', shown = planRowsShown(pid === 'today' ? C.todayView(S.db, S.viewDay) : C.planView(S.db, pid, S.viewDay)).rows; // review SF5: only what's on screen
+  const cat = S.pcat || 'all', shown = planRowsShown(pid === 'today' ? C.todayView(S.db, S.viewDay) : C.planView(S.db, pid, S.viewDay, today())).rows; // review SF5: only what's on screen
   const n = shown.filter(r => mode === 'all' || r.done).length;
   if (!n) return toast(mode === 'done' ? 'Nothing done to clear' : 'Nothing to clear');
   act('plan-clear', () => C.clearPlan(S.db, pid, mode, S.viewDay, new Date(), cat), '🧹 Cleared ' + n + (mode === 'done' ? ' done' : '') + (cat !== 'all' ? ' ' + C.CAT_LABEL[cat] : '') + ' from "' + name + '"');
@@ -718,7 +736,7 @@ function pickInfo(t, inPlan) { // MR-54: one short line per picker row, so simil
   return C.CAT_LABEL[t.category];
 }
 function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a row to select or unselect it; applied together on Done (one Undo)
-  const inPlan = new Set(pid === 'today' ? C.todayList(S.db, S.viewDay).main : C.planView(S.db, pid, S.viewDay).rows.map(r => r.taskId));
+  const inPlan = new Set(pid === 'today' ? C.todayList(S.db, S.viewDay).main : C.planView(S.db, pid, S.viewDay, today()).rows.map(r => r.taskId));
   const chosen = new Set(inPlan);
   const tasks = Object.values(S.db.tasks).filter(t => C.live(t) && !t.archived && (inPlan.has(t.id) || !(t.type === 'one-time' && C.taskState(S.db, t, S.viewDay).finished))) // finished one-time tasks are left out (one already in the plan stays, so it can be taken out)
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -1500,7 +1518,7 @@ function renderTasksBody() {
   let h = '';
   if (!F.archived) h += '<div class="topbtns"><button class="add" data-act="add">+ Add task</button><button class="quick" data-act="quick">⚡ Quick Log</button></div>';
   if (v.empty) { $('tasklist').innerHTML = h + '<div class="empty">No tasks match these filters.</div>'; return; }
-  if (F.archived) { $('tasklist').innerHTML = h + v.list.map(x => card(x.task, x.state, { noSwipe: true })).join(''); return; }
+  if (F.archived) { $('tasklist').innerHTML = h + '<div class="archlist">' + v.list.map(x => card(x.task, x.state, { noSwipe: true })).join('') + '</div>'; return; } // 0.1.7: the gap under the search bar the normal list gets from its buttons
   if (v.pinned.length) h += '<h4>📌 Pinned</h4><div class="bucket" data-bucket="pinned">' + v.pinned.map(x => card(x.task, x.state, { pinned: true })).join('') + '</div>';
   v.sections.forEach(sec => {
     if (v.showHeads) h += '<h4>' + TYPE_ICON[sec.type] + ' ' + esc(sec.label) + (sec.type === 'recurring' ? ' <button class="sortsw" data-act="sort">↕️ ' + (S.device.recurSort === 'due' ? 'by due' : 'custom') + '</button>' : '') + '</h4>';
@@ -1706,7 +1724,7 @@ function tick(id) {
 }
 function planOnScreenDone() { // review SF6: is the plan on screen complete? (null when the Plan tab isn't showing)
   if (S.tab !== 'plan' || !S.db) return null;
-  const v = S.ptab === 'today' ? C.todayView(S.db, S.viewDay) : C.planView(S.db, S.ptab, S.viewDay);
+  const v = S.ptab === 'today' ? C.todayView(S.db, S.viewDay) : C.planView(S.db, S.ptab, S.viewDay, today());
   return !!v && v.rows.length > 0 && v.rows.every(r => r.done);
 }
 function logIt(t, o) {
@@ -1738,6 +1756,18 @@ function openNoteSheet(entryId, after) { // NOTE-2: add or edit the note on an e
 // MR-43 / HIST-19, extended by HX-8: the one shared entry popup (History rows and lines, task detail's Recent lines). Details
 // (HIST-10), When, How much (time with seconds, or the count), Finished, Points (follow the amount until she types her own, Q4),
 // Quick Log name and category (Q8), Note; Save, Delete (at once, Undo, no confirm), Cancel. `after` runs however it closes.
+// 0.1.7 (Isabella, Dec 2): a Pomodoro entry's or session's phases, "Work 1 · 2:05 PM · 25:00", "Break · 5:00",
+// "(6:00 over)" past its set length, "(stopped)" when Stop cut it short. Entries saved before 0.1.7 have none: no list.
+function phasesHtml(e) {
+  if (!Array.isArray(e.phases) || !e.phases.length) return '';
+  let w = 0;
+  return '<h4>Phases</h4><ul class="hphases">' + e.phases.map(x => {
+    const sec = Math.max(0, Math.round(+x.sec || 0)), over = sec - Math.max(0, Math.round(+x.len || 0)), work = x.type !== 'break';
+    const when = work && x.at && !isNaN(Date.parse(x.at)) ? ' · ' + new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    const tag = x.stopped ? ' (stopped)' : over > 0 && x.len > 0 ? ' (' + C.fmtClock(over) + ' over)' : '';
+    return '<li>' + esc((work ? 'Work ' + (++w) + when : 'Break') + ' · ' + C.fmtClock(sec) + tag) + '</li>';
+  }).join('') + '</ul>';
+}
 function openEntryEdit(entryId, after) {
   const e = S.db.entries[entryId]; if (!e || !C.live(e)) return;
   const t = e.taskId ? S.db.tasks[e.taskId] : null, td = today(), at = new Date(e.at), p2 = n => String(n).padStart(2, '0'), bonus = e.kind === 'bonus';
@@ -1757,7 +1787,7 @@ function openEntryEdit(entryId, after) {
   if (e.loggedAt || e.originalDay) det.push(['Logged', C.fmtDay(e.originalDay || e.day, td) + ' at ' + new Date(e.loggedAt || e.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })], ['Moved to', C.fmtDay(e.day, td)]); // HIST-13
   const tIn = p2(at.getHours()) + ':' + p2(at.getMinutes());
   let h = '<h3>' + esc(e.name || (t && t.name) || 'Entry') + '</h3><div class="hint">' + esc(C.fmtDay(e.day, td)) + ' at ' + esc(at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</div>' +
-    (det.length ? '<div class="hdet">' + det.map(([k, v]) => '<div><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>').join('') + '</div>' : '');
+    (det.length ? '<div class="hdet">' + det.map(([k, v]) => '<div><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>').join('') + '</div>' : '') + phasesHtml(e);
   if (e.kind === 'quick') h += '<label>Name</label><input id="ee_name" class="tfield" maxlength="80" value="' + esc(e.name || '') + '">' +
     '<div class="opts" data-eecat>' + C.CATS.map(k => '<button type="button" class="opt' + (e.category === k ? ' on' : '') + '" data-v="' + k + '">' + esc(C.CAT_LABEL[k]) + '</button>').join('') + '</div>';
   if (e.sessionId) h += '<div class="hint">Part of a plan session: its date and time stay with the session.</div>';
@@ -1813,7 +1843,7 @@ function openSessionSheet(sid) {
   const det = [['Date', C.fmtDay(e.day, td)], ['Time', at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })], ['Total duration', C.fmtDuration(sec)], ['Total points', String(pts)], ['Tasks', done + '/' + kids.length + ' completed']];
   if (e.pomo) det.push(['Pomodoro', e.pomo + ' (work/break)']);
   if (e.workSeconds != null) det.push(['Working / resting', C.fmtDuration(e.workSeconds || 0) + ' · ' + C.fmtDuration(e.breakSeconds || 0)]);
-  openSheet('<h3>' + (e.pomo ? '🍅 ' : '⏱️ ') + esc(sessTitle(e)) + '</h3><div class="hdet">' + det.map(([k, v]) => '<div><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>').join('') + '</div>' +
+  openSheet('<h3>' + (e.pomo ? '🍅 ' : '⏱️ ') + esc(sessTitle(e)) + '</h3><div class="hdet">' + det.map(([k, v]) => '<div><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>').join('') + '</div>' + phasesHtml(e) +
     '<label>Date and time</label><div class="inl hwhen"><input id="ss_day" type="date" max="' + td + '" value="' + esc(e.day) + '"><input id="ss_time" type="time" value="' + p2(at.getHours()) + ':' + p2(at.getMinutes()) + '"></div>' +
     '<h4>Tasks in this session</h4>' + kids.map(k => '<button type="button" class="hkid" data-sskid="' + esc(k.id) + '"><span class="hmain"><b>' + (k.done ? '✅' : '⏱️') + ' ' + esc(k.name) + '</b><span>' + esc(histAmount(k)) + '</span></span>' + (k.points ? '<span class="hpts">+' + k.points + '</span>' : '') + '<span aria-hidden="true">✏️</span></button>').join('') +
     '<div class="problems" id="ss_err"></div><div class="btns"><button class="sec danger" data-ss="del" aria-label="Delete session">🗑 Delete</button><button class="sec" data-ss="close">Close</button><button class="pri" data-ss="save">Save</button></div>', () => render());
@@ -1985,7 +2015,7 @@ function formHtml(st, mode) {
   // A4 (tester): Group, the goal period and "While I'm away" are chips, like Category, Type, Log and Points above
   a += '<label>Group (optional)</label>' + opts('group', [['', 'No group']].concat(groups.map(g => [g, g]), [['__new', '＋ New group']]), st.group || '');
   if (st.group === '__new') a += '<input name="newGroup" placeholder="New group name" value="' + esc(st.newGroup) + '">';
-  if (st.type === 'one-time') a += '<label>Due date (optional)</label><input name="dueDate" type="date" data-opt="1" value="' + esc(st.dueDate) + '">'; // DUE-1
+  if (st.type === 'one-time') a += '<label>Due date (optional)</label><input name="dueDate" type="date" data-opt="1" data-cal="Due date" value="' + esc(st.dueDate) + '">'; // DUE-1; Change 10: any day, past ones too
   const periods = st.type === 'one-time' ? [['total', 'total']] : PERIODS;
   if (st.type === 'one-time' && st.goalP !== 'total') st.goalP = 'total';
   const gm = +st.goalT || 0;
@@ -1993,7 +2023,7 @@ function formHtml(st, mode) {
     ? '<input name="goalH" type="number" min="0" placeholder="h" value="' + (gm ? Math.floor(gm / 60) || '' : '') + '"><span>h</span><input name="goalM" type="number" min="0" max="59" placeholder="min" value="' + (gm ? gm % 60 || '' : '') + '"><span>min</span>'
     : '<input name="goalT" type="number" min="0" placeholder="' + (st.log === 'count' ? st.unit || 'amount' : 'times') + '" value="' + esc(st.goalT) + '">') + (periods.length === 1 ? '<span>in total</span>' : '') + '</div>' +
     (periods.length > 1 ? opts('goalP', periods, st.goalP) : '');
-  if (st.type === 'one-time') a += '<label>Sleep until (optional)</label><input name="sleep" type="date" data-opt="1" value="' + esc(st.sleep) + '">';
+  if (st.type === 'one-time') a += '<label>Sleep until (optional)</label><input name="sleep" type="date" data-opt="1" data-cal="Sleep until" min="' + C.addDays(today(), 1) + '" value="' + esc(st.sleep) + '">'; // Change 10: a later day only
   if (st.type === 'recurring') a += '<label>While I\'m away</label>' + opts('away', [['keep', 'Keeps its schedule'], ['pause', 'Pauses while I\'m away']], st.away === 'pause' ? 'pause' : 'keep'); // AWAY-3
   if (st.type !== 'one-time') a += '<label>Add to What\'s on today automatically</label>' + // H (Dec 2): defaults to the type's own rule
     opts('auto', [['on', st.type === 'recurring' ? 'Yes, when due' : 'Yes, every day'], ['off', 'No, I add it myself']], st.auto || (C.autoTodayDefault(st.type) ? 'on' : 'off'));
@@ -2062,7 +2092,7 @@ function reminderHtml(st) { // ADD-12: stored now, sent in the reminders slice
     if (r.freq === 'daily') h += '<div class="opts wd">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((l, i) => '<button type="button" class="opt' + (r.days.indexOf(i) >= 0 ? ' on' : '') + '" data-wd="' + i + '">' + l + '</button>').join('') + '</div>';
     if (r.freq === 'weekly') h += '<select name="r_weekday">' + ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((l, i) => '<option value="' + i + '"' + (r.weekday === i ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
     if (r.freq === 'monthly') { const o = [['1', 'First day']]; for (let d = 2; d <= 31; d++) o.push([String(d), 'Day ' + d]); o.push(['last', 'Last day']); h += '<select name="r_dom">' + o.map(([v, l]) => '<option value="' + v + '"' + (String(r.dayOfMonth) === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>'; }
-    if (r.freq === 'once') h += '<input name="r_date" type="date" value="' + esc(r.date) + '">';
+    if (r.freq === 'once') h += '<input name="r_date" type="date" data-cal="Reminder date" min="' + today() + '" value="' + esc(r.date) + '">'; // Change 10 ext: today or later
   }
   return h + '</div>';
 }
@@ -2615,7 +2645,17 @@ const timeLabel = v => { const [h, m] = v.split(':').map(Number); return new Dat
 const stepTime = (v, n) => { const [h, m] = (v || '12:00').split(':').map(Number), t = ((h * 60 + m + n * TIME_STEP) % 1440 + 1440) % 1440; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
 // W4b: "Today · Wed, Sep 30": in a narrow field the line may break after "·", never inside the date (the date part is nowrap)
 const dayLabelHtml = s => { const i = s.lastIndexOf(' · '); return i < 0 ? '<span class="nw">' + esc(s) + '</span>' : esc(s.slice(0, i + 2)) + ' <span class="nw">' + esc(s.slice(i + 3)) + '</span>'; };
+// Change 10 extension: a field with data-after="<id>" (Away To, export To) can't go before that other field's day; its min
+// follows the other field (never below its own min attribute, kept in data-min0)
+function linkMin(inp) {
+  if (!inp.dataset.after) return;
+  if (inp.dataset.min0 == null) inp.dataset.min0 = inp.min || '';
+  const o = document.getElementById(inp.dataset.after), a = o && o.value || '', b = inp.dataset.min0;
+  inp.min = a > b ? a : b;
+}
 function dayFieldSync(inp) {
+  linkMin(inp);
+  if (inp.id) document.querySelectorAll('input[data-after="' + inp.id + '"]').forEach(x => { if (x !== inp) dayFieldSync(x); }); // its partner's limit moved
   const w = inp.previousElementSibling; if (!w || !w.classList.contains('dayf')) return;
   const v = inp.value, td = today();
   if (inp.type === 'time') { w.querySelector('.dfl').textContent = v ? timeLabel(v) : 'No time'; w.classList.toggle('empty', !v); return; }
@@ -2640,11 +2680,13 @@ function enhanceDates(root) {
 function dayFieldClick(t) { // true when handled
   const w = t.closest('.dayf'); if (!w) return false;
   const inp = w.nextElementSibling; if (!inp || inp.disabled) return true;
+  linkMin(inp);
   const set = v => { inp.value = v; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); dayFieldSync(inp); };
   const s = t.closest('[data-dfs]');
   if (s && inp.type === 'time') { set(stepTime(inp.value, +s.dataset.dfs)); return true; }
   if (s) { let v = inp.value ? C.addDays(inp.value, +s.dataset.dfs) : (inp.min && inp.min > today() ? inp.min : today()); if (inp.min && v < inp.min) v = inp.min; if (inp.max && v > inp.max) v = inp.max; set(v); return true; }
   if (t.closest('[data-dfx]')) { set(''); return true; }
+  if (t.closest('.dfl') && inp.type === 'date') { openDatePick(inp, calTitle(inp)); return true; } // Change 10 (extended): every date field opens the app's own calendar; its min / max are the allowed range
   if (t.closest('.dfl')) { try { inp.showPicker(); } catch (e) { inp.focus(); } return true; }
   return true;
 }
@@ -2674,7 +2716,7 @@ function openExport(kind, keep) { // one popup for the report and the spreadshee
   const P = { totals: 'Totals', streaks: 'Streaks', top: 'Top tasks', cats: 'Category split', calendar: 'Calendar', notes: 'Notes' };
   const [f, t] = exportRange(X.range, X.from, X.to);
   openSheet('<h3>' + (kind === 'report' ? '📄 Export a report' : '📊 Export a spreadsheet') + '</h3><label>Dates</label><div class="opts xrange">' + R.map(([k, l]) => '<button type="button" class="opt' + (X.range === k ? ' on' : '') + '" data-xr="' + k + '">' + l + '</button>').join('') + '</div>' +
-    (X.range === 'custom' ? '<div class="awgrid"><label>From<input type="date" id="x_from" max="' + td + '" value="' + f + '"></label><label>To<input type="date" id="x_to" max="' + td + '" value="' + t + '"></label></div>' : '<div class="hint">' + esc(C.fmtDay(f, td)) + ' to ' + esc(C.fmtDay(t, td)) + '</div>') +
+    (X.range === 'custom' ? '<div class="awgrid"><label>From<input type="date" id="x_from" max="' + td + '" value="' + f + '"></label><label>To<input type="date" id="x_to" max="' + td + '" data-after="x_from" value="' + t + '"></label></div>' : '<div class="hint">' + esc(C.fmtDay(f, td)) + ' to ' + esc(C.fmtDay(t, td)) + '</div>') +
     (kind === 'report' ? '<label>Include</label>' + C.REPORT_PARTS.map(k => '<label class="chk"><input type="checkbox" data-xi="' + k + '"' + (X.include.indexOf(k) >= 0 ? ' checked' : '') + '> ' + P[k] + '</label>').join('') : '') +
     '<label>For sharing</label><label class="chk"><input type="checkbox" id="x_hn"' + (X.hideNames ? ' checked' : '') + '> Hide task names (for sharing)</label><label class="chk"><input type="checkbox" id="x_hc"' + (X.hideCategories ? ' checked' : '') + '> Hide categories (for sharing)</label>' +
     '<div class="hint">Your task names and categories are included unless you tick these.</div><div id="x_err"></div>' +
@@ -2741,7 +2783,6 @@ function toastExtra(msg) { // ACH-9: never a popup, never replaces the Undo toas
   const el = $('toasts'), d = document.createElement('div');
   d.className = 'toast achtoast'; d.innerHTML = '<span>' + esc(msg) + '</span>'; el.appendChild(d);
   setTimeout(() => d.remove(), 4000);
-  watchToasts();
 }
 function drainPopups() { // badge and Level Up popups wait for any open popup to close (old B8)
   if (!S.popQ.length || $('sheet').style.display === 'block') return;
@@ -2770,7 +2811,7 @@ function openAway() {
   const td = today(), a = C.activeAway(S.db, td) || C.nextAway(S.db, td), n = C.awayCounts(S.db);
   const from = a ? a.from : td, to = a ? a.to : C.addDays(td, 6);
   openSheet('<h3>🏖 Away</h3><div class="awgrid"><label>From<input type="date" id="aw_from" value="' + from + '" min="' + td + '"' + (a && a.from <= td ? ' disabled' : '') + '></label>' +
-    '<label>To<input type="date" id="aw_to" value="' + to + '" min="' + (a && a.from > td ? a.from : td) + '"></label></div>' +
+    '<label>To<input type="date" id="aw_to" data-after="aw_from" value="' + to + '" min="' + (a && a.from > td ? a.from : td) + '"></label></div>' +
     '<p class="hint"><b class="awpause">' + plural(n, 'task') + ' will pause.</b> Streaks pause and reminders stay quiet. Points and achievements still count if you do things.</p><div id="aw_err"></div>' +
     '<div class="btns"><button class="sec" data-aw="cancel">Cancel</button><button class="pri" data-aw="go">' + (a ? 'Save' : 'Start') + '</button></div>');
   $('sheet').onclick = e => {
@@ -3098,6 +3139,7 @@ function onClick(e) {
   if (t.closest('[data-prun]')) return startPlanTimer(S.ptab); // PTMR-1 (PLD-4 ends: ▶ is shown now)
   if (t.closest('#tbar')) { S.timerFrom = { tab: S.tab, more: S.more }; S.tab = 'more'; S.more = timerScreen(S.device.timer); return render(); } // TBAR-3
   if (t.closest('[data-tback]')) { const f = S.timerFrom || { tab: 'more', more: 'menu' }; S.timerFrom = null; S.tab = f.tab; S.more = f.tab === 'more' && f.more && !/^(stopwatch|pomodoro|plantimer)$/.test(f.more) ? f.more : 'menu'; return render(); } // MR-19: More reopens on its menu later
+  const psl = t.closest('#planlist [data-psleep]'); if (psl) return openDetail(psl.dataset.psleep); // Change 8: "Hidden today (tap to undo)" is there
   const prw = t.closest('#planlist .prow');
   if (prw && !t.closest('.inlog') && Date.now() - dragJustEnded < AFTER_DROP_MS) return;
   if (prw && !t.closest('.inlog')) { // Plan rows: ✓ ticks (PLAN-24) or, when already done, asks (PLAN-25); the rest of the row opens its popup
