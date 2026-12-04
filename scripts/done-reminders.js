@@ -9,6 +9,9 @@ const path = require('path');
 const API = 'https://api.github.com';
 const STATE_BRANCH = 'reminders', STATE_PATH = 'reminders/state.json', KEEP_SENT_MS = 4 * 86400000;
 const TTL_S = 6 * 3600; // REM-8: kept up to 6 hours while the phone sleeps
+// Sent up to 5 minutes early: a run at 11:26 sends an 11:30 reminder. Done here, not in core.js, so the app's own rules stay
+// as they are; "already sent" is the sent list ('taskId|day'), so the next run (or one past midnight) never sends it again.
+const EARLY_MS = 5 * 60000;
 
 function gh(fetchFn, token, repo) {
   const base = API + '/repos/' + repo;
@@ -60,7 +63,8 @@ async function run(o) {
   const data = await readData(call, C);
   if (!data) { log('no data stored yet'); return { ok: true, sent: 0 }; }
   const prev = await readState(call), st = prev.state, db = data.db, sh = C.sharedOf(db);
-  const due = C.remindersDue(db, now, st.lastRun, st.sent), checked = Object.values(db.tasks).filter(t => C.live(t) && t.reminder && t.reminder.on).length + (db.settings.remindPlan && db.settings.remindPlan.on ? 1 : 0);
+  const upTo = now + EARLY_MS; // never more than 5 minutes early; lastRun stays the real time, so late and skipped runs still catch up
+  const due = C.remindersDue(db, upTo, st.lastRun, st.sent), checked = Object.values(db.tasks).filter(t => C.live(t) && t.reminder && t.reminder.on).length + (db.settings.remindPlan && db.settings.remindPlan.on ? 1 : 0);
   C.reminderLog(due, checked).forEach(l => log(l));
   const sub = sh.reminderDevice ? sh.pushSubs[sh.reminderDevice] : null;
   let sent = 0, failed = 0, expired = 0;
