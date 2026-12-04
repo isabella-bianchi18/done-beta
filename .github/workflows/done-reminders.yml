@@ -34,3 +34,4 @@ jobs:
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
           DATA_REPO: ${{ vars.DATA_REPO }}
+          
