@@ -130,7 +130,7 @@ async function maybeBackup() { // BAK-1: once a day, at the first open after the
 }
 
 function save() {
-  if (SY && Object.keys(S.db.meta.dirty).length) syncKick('change'); // first, so a second tab's "changed" goes out once this write is stored
+  if (SY && Object.keys(S.db.meta.dirty).length) { syncKick('change'); renderSyncBits(); } // first, so a second tab's "changed" goes out once this write is stored; 0.1.11 change 15: "Syncing..." at once
   if (S.db._needFullSave) return saveAll(); Store.write([C.headerRow(S.db)].concat(C.takeUnsaved(S.db)));
 }
 function saveAll() { S.db._needFullSave = false; C.takeUnsaved(S.db); Store.write(C.allRows(S.db), true); }
@@ -315,17 +315,27 @@ function syncAgo() {
   const m = Math.floor((Date.now() - S.syncOkAt) / 60000);
   return m < 1 ? ' just now' : m < 60 ? ' ' + m + ' min ago' : ' at ' + new Date(S.syncOkAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
+/** 0.1.11 change 15: "Synced" only when nothing made here is still waiting to go up (the 2 s / 3 s wait, a push on its way,
+ *  the hourly ceiling); until then it reads "Syncing...". Problems (offline, GitHub errors, key, storage) still win. */
+function syncKind() {
+  const k = SY ? SY.status.kind : 'idle';
+  return k === 'ok' && S.db && Object.keys(S.db.meta.dirty || {}).length ? 'idle' : k;
+}
 function syncStatusText() {
   if (!syncSetUp()) return 'Not set up. Your data is only on this device.';
-  const k = SY ? SY.status.kind : 'idle';
+  const k = syncKind();
   return k === 'ok' ? '✅ Synced' + syncAgo() : SYNC_TEXT[k] || SYNC_TEXT.idle;
 }
 function renderSyncBits() { // the pill (Q2, P15), the More-tab dot and the status line in Settings
   const nav = $('nav'); if (!nav) return;
   let pill = $('spill');
-  if (!pill) { pill = document.createElement('span'); pill.id = 'spill'; pill.className = 'spill'; pill.setAttribute('role', 'button'); pill.tabIndex = 0; pill.setAttribute('aria-label', 'Sync status, opens Settings'); nav.appendChild(pill); }
-  const on = syncSetUp(), k = SY ? SY.status.kind : 'idle', lv = syncLevel(k);
+  if (!pill) { // 0.1.11 change 13: on the header card's top-right corner (it was on the tab bar), away from anything she taps
+    pill = document.createElement('span'); pill.id = 'spill'; pill.className = 'spill'; pill.setAttribute('role', 'button'); pill.tabIndex = 0; pill.setAttribute('aria-label', 'Sync status, opens Settings');
+    (document.querySelector('#top .titlebar') || nav).appendChild(pill);
+  }
+  const on = syncSetUp(), k = syncKind(), lv = syncLevel(k);
   pill.hidden = !on; pill.className = 'spill' + (lv ? ' ' + lv : '');
+  if (!on) { pill.textContent = ''; } else
   pill.textContent = lv === 'err' ? '⚠ Sync stopped' : lv === 'warn' ? '⚠ Not synced' : k === 'ok' ? '✓ Synced' : '⏳ Syncing';
   const more = nav.querySelector('[data-tab="more"]'); if (more) more.classList.toggle('mdot', on && (lv === 'err' || k === 'question'));
   const line = $('sy_status'); if (line) { line.textContent = syncStatusText(); line.className = 'systat' + (lv ? ' ' + lv : ''); }
@@ -392,7 +402,47 @@ function remindersCard() {
 const secureHost = () => location.protocol === 'https:' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
 function swRegister() {
   if (!('serviceWorker' in navigator) || !secureHost()) return Promise.resolve(null);
-  return navigator.serviceWorker.register('sw.js', { scope: './' }).then(r => { S.swReg = r; return r; }).catch(() => null);
+  return navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }) // 0.1.11: always ask the server for the worker
+    .then(r => { S.swReg = r; r.addEventListener('updatefound', () => updateCheck(true)); return r; }).catch(() => null);
+}
+// 0.1.11 change 1: updates. The version on the server is read from its index.html (its core.js ?v= tag, stamped from VERSION).
+// Nothing here touches localStorage, IndexedDB or any data: only this app's own dbeta-cache-* caches and a reload.
+async function serverVersion() {
+  try {
+    const r = await fetch('index.html', { cache: 'reload' }); // past the browser's cache (and refreshes it for the reload)
+    if (!r.ok) return null;
+    const m = /core\.js\?v=(\d+\.\d+\.\d+)/.exec(await r.text());
+    return m ? m[1] : null;
+  } catch (e) { return null; }
+}
+function setUpdNote(t) { S.updNote = t; const el = $('upd_note'); if (el) el.textContent = t; }
+function updReadyHtml() { return S.updateReady ? '<div class="hint updready" id="upd_ready">A new version is ready · <button class="link" data-upd="now">Update now</button></div>' : ''; }
+async function updateCheck(soon) { // on open, on return to the app (at most every 10 min) and when the worker finds one: the quiet line only
+  if (!secureHost() || navigator.onLine === false || S.updating) return;
+  if (!soon && S.updCheckedAt && Date.now() - S.updCheckedAt < 600000) return;
+  S.updCheckedAt = Date.now();
+  const v = await serverVersion();
+  const was = S.updateReady;
+  S.updateReady = v && v !== C.VERSION ? v : null;
+  if (was !== S.updateReady) { const box = $('upd_box'); if (box) box.innerHTML = updReadyHtml(); }
+}
+async function updateNow() {
+  if (S.updating) return;
+  if (!('serviceWorker' in navigator) || !secureHost()) { location.reload(); return; } // a copy opened from a file: just reload
+  S.updating = true; setUpdNote('Checking...');
+  try {
+    if (navigator.onLine === false) { setUpdNote('You\'re offline, so it can\'t check now. This is version ' + C.VERSION + '.'); return; }
+    const reg = S.swReg || await navigator.serviceWorker.getRegistration().catch(() => null);
+    if (reg) await reg.update().catch(() => {});
+    const v = await serverVersion();
+    if (!v) { setUpdNote('Couldn\'t check for an update just now. This is version ' + C.VERSION + '.'); return; }
+    if (v === C.VERSION) { S.updateReady = null; const box = $('upd_box'); if (box) box.innerHTML = ''; setUpdNote('You\'re on the newest version (' + C.VERSION + ')'); return; }
+    const w = reg && (reg.installing || reg.waiting); // let the new worker take over first (it skips waiting), at most 3 s
+    if (w) await new Promise(res => { const t = setTimeout(res, 3000); w.addEventListener('statechange', () => { if (w.state === 'activated' || w.state === 'redundant') { clearTimeout(t); res(); } }); });
+    const keys = await caches.keys().catch(() => []);
+    await Promise.all(keys.filter(k => k.indexOf(C.STORAGE.cachePrefix) === 0).map(k => caches.delete(k).catch(() => {}))); // only this app's own caches
+    S.reloading = true; location.reload();
+  } finally { if (!S.reloading) S.updating = false; }
 }
 // R4 (REM-3, REM-12, N16): reminders on this device. Permission is asked only from a tap; the subscription is saved to the
 // synced values for the sender (never in a backup, export or report). "Send a test notification" needs no server.
@@ -541,7 +591,7 @@ function openSyncQuestion(q) { // SYNC-6: nothing changes on either side until s
     SY.resolve(c).then(() => { render(); if (c !== 'other') toast('☁️ Synced: this device\'s data is now the shared copy'); });
   };
 }
-// S6 (Q3, N8): a check every 3 s while the app is on screen, a push about 2 s after a change (then at most every 10 s),
+// S6 (Q3, N8): a check every 3 s while the app is on screen, a push about 2 s after a change (then at most every 3 s, 0.1.11 change 12),
 // one right away when the app is hidden (keepalive) and after the day change. Only one tab per device syncs: the one
 // holding the 'dbeta-sync' lock. The others reload what it merged from storage when it tells them, and tell it when they
 // saved a change, so a stale tab never pushes old copies.
@@ -868,12 +918,14 @@ function planRowHtml(r, pid) {
   const t = S.db.tasks[r.taskId], unit = t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times';
   // MR-25 (old app's planGoalLine / goalLine): the plan goal when the row has one, otherwise the task's own goal as on its card; never both
   const g = r.goal ? null : C.goalProgress(S.db, t, S.viewDay, new Date(), S.viewDay);
-  const pill = r.goal ? '<span class="ppill">' + esc((r.current || 0) + '/' + r.goal.target + ' ' + unit) + ((r.current || 0) >= r.goal.target ? ' ✓' : '') + '</span>'
-    : g ? '<span class="ppill own">' + esc(g.current + '/' + g.target + ' ' + unit + periodWord(g.period)) + (g.current >= g.target ? ' ✓' : '') + '</span>' : ''; // MR-42: the card's period words ("total", not "so far")
+  const met = '<span class="pmet">\u00a0✓</span>'; // 0.1.11 change 6: the tick is glued to the text, never on a line by itself
+  const pill = r.goal ? '<span class="ppill">' + esc((r.current || 0) + '/' + r.goal.target + ' ' + unit) + ((r.current || 0) >= r.goal.target ? met : '') + '</span>'
+    : g ? '<span class="ppill own">' + esc(g.current + '/' + g.target + ' ' + unit + periodWord(g.period)) + (g.current >= g.target ? met : '') + '</span>' : ''; // MR-42: the card's period words ("total", not "so far")
   // MR-38: "☑ 2/5 steps" on the row opens the same checklist as the task card, ticked right there (CHK-2: steps never finish the task)
   const ss = C.stepsState(S.db, t, S.viewDay), sk = 'p:' + pid + ':' + t.id, open = !!S.openSteps[sk];
   const steps = ss.length ? '<button class="stepsbtn" data-steps="' + esc(sk) + '">☑ ' + ss.filter(x => x.done).length + '/' + ss.length + ' steps ' + (open ? '▾' : '▸') + '</button>' + (open ? checklistHtml(t, 'plan') : '') : '';
-  const rs = t.type === 'recurring' ? recurringStatus(t, C.taskState(S.db, t, S.viewDay)) : ''; // MR-41: the card's own wording, smaller beside a goal
+  const ts = C.taskState(S.db, t, S.viewDay);
+  const rs = t.type === 'recurring' ? recurringStatus(t, ts) : ts.dueDateIn != null && !ts.finished && !r.done ? dueDateHtml(ts.dueDateIn) : ''; // MR-41: the card's own wording, smaller beside a goal; 0.1.11 change 10: a due date too (DUE-2)
   const due = rs ? '<span class="pdue' + (pill ? ' small' : '') + '">' + rs + '</span>' : '';
   return '<div class="prow' + (r.done ? ' done' : '') + '" data-prow="' + esc(t.id) + '" data-plan="' + esc(pid) + '">' +
     '<button class="ck" data-ck="' + esc(t.id) + '" aria-label="' + (r.done ? 'Done' : 'Tick') + '">✓</button>' +
@@ -1094,14 +1146,13 @@ function planComplete(name) { // PLAN-31/32: a short toast (confetti waits for t
   celebrate();
   setTimeout(() => { const sp = $('toasts').querySelector('.toast span'), msg = '🎉 ' + name + ' complete!'; if (sp) sp.textContent = msg + ' ' + sp.textContent; else toast(msg); }, 0);
 }
-function pickInfo(t, inPlan) { // MR-54: one short line per picker row, so similar names are easy to tell apart
-  const vd = S.viewDay, s = C.taskState(S.db, t, vd);
-  if (inPlan) return 'already in this plan';
-  if (C.contributions(S.db, t.id, vd, vd).some(c => c.done > 0)) return 'done today';
-  if (t.type === 'recurring') return recurringStatus(t, s).replace(/<[^>]*>/g, '');
-  if (t.type === 'one-time' && t.dueDate) { const n = C.daysBetween(vd, t.dueDate); return n < 0 ? -n + 'd overdue' : n === 0 ? 'due ' + dayWord(vd) : n === 1 ? (vd === today() ? 'due tomorrow' : 'due the next day') : 'due in ' + n + ' days'; }
-  if (t.type === 'daily') { const k = C.taskStreak(S.db, t, vd); if (k) return '🔥 ' + k; }
-  if (t.log === 'time') { const m = C.investedMinutes(S.db, t, vd); if (m) return C.fmtMinutes(m) + ' invested'; }
+function pickInfo(t) { // MR-54: one short line per picker row, so similar names are easy to tell apart. 0.1.11 change 3: exactly one item (C.pickLine), in the card's words
+  const vd = S.viewDay, p = C.pickLine(S.db, t, vd, today(), new Date());
+  if (p.kind === 'due') { const n = p.n; return n < 0 ? -n + 'd overdue' : n === 0 ? 'due ' + dayWord(vd) : n === 1 ? (vd === today() ? 'due tomorrow' : 'due the next day') : 'due in ' + n + ' days'; }
+  if (p.kind === 'rdue') return recurringStatus(t, p.state).replace(/<[^>]*>/g, '');
+  if (p.kind === 'goal') return p.current + '/' + p.target + ' ' + (t.log === 'time' ? 'min' : t.log === 'count' ? (t.unit || 'units') : 'times') + periodWord(p.period); // the card's goal-bar words
+  if (p.kind === 'streak') return '🔥 ' + p.n;
+  if (p.kind === 'last') return 'Last: ' + (p.n === 0 ? 'today' : p.n === 1 ? 'yesterday' : p.n + ' days ago');
   return C.CAT_LABEL[t.category];
 }
 function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a row to select or unselect it; applied together on Done (one Undo)
@@ -1109,7 +1160,7 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
   const chosen = new Set(inPlan);
   const tasks = Object.values(S.db.tasks).filter(t => C.live(t) && !t.archived && (inPlan.has(t.id) || !(t.type === 'one-time' && C.taskState(S.db, t, S.viewDay).finished))) // finished one-time tasks are left out (one already in the plan stays, so it can be taken out)
     .sort((a, b) => a.name.localeCompare(b.name));
-  const info = {}; tasks.forEach(t => { info[t.id] = pickInfo(t, inPlan.has(t.id)); });
+  const info = {}; tasks.forEach(t => { info[t.id] = pickInfo(t); });
   let q = '';
   const shown = k => tasks.filter(t => t.type === k && (!q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0));
   const row = t => '<button type="button" class="pkrow tint-' + t.category + (chosen.has(t.id) ? ' sel' : '') + '" data-pick="' + esc(t.id) + '" aria-pressed="' + chosen.has(t.id) + '">' +
@@ -1918,7 +1969,7 @@ function restingHtml(r, key) {
 function restWhy(t, s) {
   if (s.skipped) return '⏭️ skipped';
   if (s.hidden) return '🚫 not today';
-  if (s.sleeping) return '💤 until ' + C.fmtMonthDay(t.sleepUntil);
+  if (s.sleeping) return '💤 until ' + C.fmtMonthDay(wakeDay(t));
   if (t.type === 'recurring') return '↻ ' + s.dueIn + 'd';
   if (t.type === 'daily') return '↻ 1d';
   return '💤 resting';
@@ -1929,7 +1980,7 @@ function restBack(t, s) { // MR-32: the old app's right-hand marker: "⏭️ ski
   const hg = C.currentGoal(t);
   if (t.type === 'daily' && hg && hg.period === 'hour' && S.viewDay === today()) { const n = new Date(); n.setHours(n.getHours() + 1, 0, 0, 0); return '↻ ' + n.toLocaleTimeString([], { hour: 'numeric' }); } // MR-44: back at the next hour, e.g. "↻ 3 PM"
   const dayN = d => Math.round((new Date(d + 'T12:00') - new Date(S.viewDay + 'T12:00')) / 864e5);
-  const n = s.sleeping ? dayN(t.sleepUntil) : t.type === 'daily' ? 1 : t.type === 'recurring' ? s.dueIn : null;
+  const n = s.sleeping ? dayN(wakeDay(t)) : t.type === 'daily' ? 1 : t.type === 'recurring' ? s.dueIn : null;
   return n == null || !(n > 0) ? restWhy(t, s) : '↻ ' + n + 'd';
 }
 function restCard(t, s) { // MR-32: one line like the old app: name (cut with …) and 🔥N on the left, the ↻ marker on the right, never cut
@@ -1945,6 +1996,7 @@ function pointsText(t) {
 }
 function recurringStatus(t, s) { // the card's recurring status, also used on plan rows (MR-41)
   const vd = S.viewDay;
+  if (s.sleeping) return ''; // 0.1.11 change 8: the card says "Sleeping until ..." instead
   if (s.paused) return '<span class="rest">⏸ Paused while away</span>'; // AWAY-3
   if (s.never) return '<span class="over">never completed</span>'; // LOOK-2: red, as the old app's --danger-dark
   if (!s.resting && (s.dueIn === 0 || (t.dueEarlyDay === vd && s.dueIn > 0))) return '<span class="due">Due ' + dayWord(vd) + '</span>'; // MORNING-TEST: "Due early" said "Due in 3 days"; W2-A2: "Due that day" on a past day
@@ -1952,14 +2004,17 @@ function recurringStatus(t, s) { // the card's recurring status, also used on pl
   if (s.dueIn > 0) return 'Due in ' + s.dueIn + ' day' + (s.dueIn === 1 ? '' : 's');
   return '';
 }
+/** 0.1.11 change 14: the day a sleeping task wakes; a one-time task's due date wins over a later Sleep until. */
+function wakeDay(t) { const cap = C.sleepCap(t); return cap && t.sleepUntil > cap ? cap : t.sleepUntil; }
+/** DUE-2: a due date's words, as on the task card; 0.1.11 change 10: plan rows use the same. */
+function dueDateHtml(n) {
+  return n > 0 ? 'due in ' + n + ' day' + (n === 1 ? '' : 's') : n === 0 ? '<span class="due">due ' + dayWord(S.viewDay) + '</span>' : '<span class="over">overdue ' + -n + ' day' + (n === -1 ? '' : 's') + '</span>';
+}
 function infoLine(t, s, hasBar) {
   const out = [], td = today(), vd = S.viewDay;
   if (t.type === 'recurring') { const rs = recurringStatus(t, s); if (rs) out.push(rs); }
-  if (s.dueDateIn != null && !s.finished) { // DUE-2
-    const n = s.dueDateIn;
-    out.push(n > 0 ? 'due in ' + n + ' day' + (n === 1 ? '' : 's') : n === 0 ? '<span class="due">due ' + dayWord(vd) + '</span>' : '<span class="over">overdue ' + -n + ' day' + (n === -1 ? '' : 's') + '</span>');
-  }
-  if (s.sleeping) out.push('💤 Sleeping until ' + esc(C.fmtMonthDay(t.sleepUntil)));
+  if (s.dueDateIn != null && !s.finished) out.push(dueDateHtml(s.dueDateIn)); // DUE-2
+  if (s.sleeping) out.push('💤 Sleeping until ' + esc(C.fmtMonthDay(wakeDay(t))));
   if (t.type === 'recurring') out.push(t.repeat === 'weekdays' ? 'On ' + [1, 2, 3, 4, 5, 6, 0].filter(d => t.weekdays.indexOf(d) >= 0).map(d => WDS[d]).join(', ') : 'Every ' + t.cadenceDays + ' day' + (t.cadenceDays === 1 ? '' : 's'));
   const g = C.currentGoal(t);
   if (g && !hasBar) out.push('🎯 ' + esc(C.goalText(t))); // with a goal bar, the goal is in the bar's label
@@ -2164,7 +2219,7 @@ function openEntryEdit(entryId, after) {
   if (isTime) h += '<div class="tlens">' + lenStepper('ee_min', 'Minutes', Math.floor(C.entrySeconds(e) / 60), 0, 'minutes') + lenStepper('ee_sec', 'Seconds', C.entrySeconds(e) % 60, 0, 'seconds') + '</div>';
   if (isCount) h += lenStepper('ee_cnt', 'Amount (' + (e.unit || (t && t.unit) || 'count') + ')', e.count || 0, 0, e.unit || 'count');
   if (canFin) h += '<div class="tseg" id="ee_fin"><button type="button" data-eefin="0"' + (e.done ? '' : ' class="on"') + '>Worked on it</button><button type="button" data-eefin="1"' + (e.done ? ' class="on"' : '') + '>Finished! 🎉</button></div>'; // Q6
-  h += '<div class="tptsset">' + lenStepper('ee_pts', 'Points', e.points || 0, 0, 'points') + '<span class="hint" id="ee_auto"></span></div>';
+  h += '<div class="tptsset ptsnote">' + lenStepper('ee_pts', 'Points', e.points || 0, 0, 'points') + '<span class="hint" id="ee_auto"></span></div>'; // 0.1.11 change 2: the message has its own line, so the box never shrinks
   if (!bonus) h += '<label>Note</label><input id="ee_note" class="tfield" maxlength="200" placeholder="e.g. finished chapter 3" value="' + esc(e.note || '') + '">';
   h += '<div class="problems" id="ee_err"></div><div class="btns"><button class="sec danger" data-ee="del">🗑 Delete</button><button class="sec" data-ee="cancel">Cancel</button><button class="pri" data-ee="save">Save</button></div>';
   openSheet(h, after || null); S.detail = null; // nothing redraws task detail over the popup; `after` brings it back
@@ -2384,7 +2439,9 @@ function formHtml(st, mode) {
   // A4 (tester): Group, the goal period and "While I'm away" are chips, like Category, Type, Log and Points above
   a += '<label>Group (optional)</label>' + opts('group', [['', 'No group']].concat(groups.map(g => [g, g]), [['__new', '＋ New group']]), st.group || '');
   if (st.group === '__new') a += '<input name="newGroup" placeholder="New group name" value="' + esc(st.newGroup) + '">';
-  if (st.type === 'one-time') a += '<label>Due date (optional)</label><input name="dueDate" type="date" data-opt="1" data-cal="Due date" value="' + esc(st.dueDate) + '">'; // DUE-1; Change 10: any day, past ones too
+  if (st.type === 'one-time') a += '<label>Due date (optional)</label><input name="dueDate" type="date" data-opt="1" data-cal="Due date" value="' + esc(st.dueDate) + '">'; // DUE-1; Change 10: any day, past ones too; 0.1.11 change 14: Sleep until follows it (bindForm)
+  const scap = st.type === 'one-time' && st.dueDate ? C.addDays(st.dueDate, -1) : ''; // 0.1.11 change 14: the due date wins over Sleep until
+  if (scap && st.sleep && st.sleep > scap) st.sleep = scap > today() ? scap : '';
   const periods = st.type === 'one-time' ? [['total', 'total']] : PERIODS;
   if (st.type === 'one-time' && st.goalP !== 'total') st.goalP = 'total';
   const gm = +st.goalT || 0;
@@ -2392,7 +2449,7 @@ function formHtml(st, mode) {
     ? '<input name="goalH" type="number" min="0" placeholder="h" value="' + (gm ? Math.floor(gm / 60) || '' : '') + '"><span>h</span><input name="goalM" type="number" min="0" max="59" placeholder="min" value="' + (gm ? gm % 60 || '' : '') + '"><span>min</span>'
     : '<input name="goalT" type="number" min="0" placeholder="' + (st.log === 'count' ? st.unit || 'amount' : 'times') + '" value="' + esc(st.goalT) + '">') + (periods.length === 1 ? '<span>in total</span>' : '') + '</div>' +
     (periods.length > 1 ? opts('goalP', periods, st.goalP) : '');
-  if (st.type === 'one-time') a += '<label>Sleep until (optional)</label><input name="sleep" type="date" data-opt="1" data-cal="Sleep until" min="' + C.addDays(today(), 1) + '" value="' + esc(st.sleep) + '">'; // Change 10: a later day only
+  if (st.type === 'one-time') a += '<label>Sleep until (optional)</label><input name="sleep" type="date" data-opt="1" data-cal="Sleep until" min="' + C.addDays(today(), 1) + '"' + (scap ? ' max="' + scap + '"' : '') + ' value="' + esc(st.sleep) + '">'; // Change 10: a later day only
   if (st.type === 'recurring') a += '<label>While I\'m away</label>' + opts('away', [['keep', 'Keeps its schedule'], ['pause', 'Pauses while I\'m away']], st.away === 'pause' ? 'pause' : 'keep'); // AWAY-3
   if (st.type !== 'one-time') a += '<label>Add to What\'s on today automatically</label>' + // H (Dec 2): defaults to the type's own rule
     opts('auto', [['on', st.type === 'recurring' ? 'Yes, when due' : 'Yes, every day'], ['off', 'No, I add it myself']], st.auto || (C.autoTodayDefault(st.type) ? 'on' : 'off'));
@@ -2439,6 +2496,17 @@ function recentHtml(t) { // MR-43: each line is a button that opens the shared e
       (e.note ? '<span class="note">📝 ' + esc(e.note) + '</span>' : '') + '</div><span class="rgo" aria-hidden="true">✏️</span></button>';
   }).join('');
 }
+/** 0.1.11 change 4: switching "What do you log?" within one edit. Each log type keeps its own points mode, and the boxes keep their
+ *  numbers. Going to "Just done" with an empty points box carries over the number she had for the old type (a rate's points,
+ *  "5" of "5 pts per 30 min"), so it can be edited; a number already in the box is never replaced. */
+function logSwitch(st, was) {
+  st.modeBy = st.modeBy || {};
+  if (was) st.modeBy[was] = st.ptsMode;
+  if (st.log === 'done') {
+    if ((st.fixed === '' || st.fixed == null) && st.modeBy[was] === 'rate' && +st.amount > 0) st.fixed = String(+st.amount);
+    st.ptsMode = 'fixed';
+  } else st.ptsMode = st.modeBy[st.log] || 'rate'; // PTF-1: time and count default to Per time / Per count
+}
 // PTF-1: "Just done" tasks only have Fixed; time and count tasks default to Per time / Per count
 function ptsModeFor(log, mode) { return log === 'done' ? 'fixed' : mode === 'fixed' ? 'fixed' : 'rate'; }
 function pointsPreview(st) { // ADD-10; empty boxes mean no points (PTF-1)
@@ -2477,6 +2545,10 @@ function bindForm(box, st, mode, onChange) {
     if (sugg) { const m = +box.querySelector('[name="c_min"]').value || 0, a = +box.querySelector('[name="c_ann"]').value, i = +box.querySelector('[name="c_imp"]').value; sugg.textContent = 'Suggested: ' + Math.round(m / 15 * a + i) + ' pts'; sugg.dataset.val = Math.round(m / 15 * a + i); } // ADD-9
   };
   box.oninput = e => {
+    if (e.target.name === 'dueDate') { // 0.1.11 change 14: Sleep until can't go past the day before the due date
+      const sl = box.querySelector('[name="sleep"]'), v = e.target.value, cap = v ? C.addDays(v, -1) : '';
+      if (sl) { if (cap) sl.max = cap; else sl.removeAttribute('max'); if (cap && sl.value > cap) sl.value = cap > today() ? cap : ''; dayFieldSync(sl); }
+    }
     readForm(st, box);
     const prev = box.querySelector('[data-prev]'); if (prev) prev.textContent = pointsPreview(st);
     const pr = box.querySelector('.problems'); const probs = shownProblems(st, mode); if (pr) pr.textContent = probs[0] || '';
@@ -2495,8 +2567,8 @@ function bindForm(box, st, mode, onChange) {
     const o = e.target.closest('.opts[data-key] .opt');
     if (o) {
       readForm(st, box);
-      const k = o.parentNode.dataset.key; st[k] = o.dataset.v;
-      if (k === 'log') st.ptsMode = st.log === 'done' ? 'fixed' : 'rate'; // PTF-1 defaults
+      const k = o.parentNode.dataset.key, was = st[k]; st[k] = o.dataset.v;
+      if (k === 'log' && was !== st.log) logSwitch(st, was); // PTF-1 defaults; 0.1.11 change 4: points carry over
       if (k === 'type') st.goalP = st.type === 'one-time' ? 'total' : st.goalP === 'total' ? 'day' : st.goalP; // B1: leaving One-time goes back to "per day"
       redraw(false); return;
     }
@@ -2540,7 +2612,7 @@ function fieldsFrom(st) {
     repeat: st.type === 'recurring' ? st.repeat : 'interval', weekdays: st.type === 'recurring' && st.repeat === 'weekdays' ? st.weekdays.slice() : [],
     dueDate: st.type === 'one-time' ? st.dueDate || '' : '', steps: st.steps.filter(s => String(s.text).trim()),
     name: String(st.name).trim(), category: st.cat, type: st.type, cadenceDays: st.type === 'recurring' && st.repeat !== 'weekdays' ? Math.max(1, Math.round(+st.every) || 1) : 0,
-    sleepUntil: st.type === 'one-time' ? st.sleep || '' : '', awayMode: st.type === 'recurring' && st.away === 'pause' ? 'pause' : 'keep', group,
+    sleepUntil: st.type === 'one-time' || st.type === 'recurring' ? st.sleep || '' : '', /* 0.1.11 change 8: saving a recurring task keeps its sleep */ awayMode: st.type === 'recurring' && st.away === 'pause' ? 'pause' : 'keep', group,
     autoToday: st.type === 'one-time' || !st.auto ? null : st.auto === 'on', /* H: core keeps it only when it differs from the type's rule */
     log: st.log, unit: st.log === 'count' ? String(st.unit).trim() : '', points, goal,
     reminder: st.rem.on ? Object.assign({}, st.rem, { freq: st.type === 'recurring' ? 'recurring-due' : st.rem.freq }) : (st.rem.on === false && st.hadRem ? Object.assign({}, st.rem, { on: false }) : null)
@@ -2567,6 +2639,23 @@ function openAdd(cat) {
 
 // ---------------------------------------------------------------- Task detail (DET-1..24)
 function refreshDetail() { if (S.detail && S.db.tasks[S.detail.id] && C.live(S.db.tasks[S.detail.id])) drawDetail(); }
+/** 0.1.11 change 8: "Sleep until…" for a due recurring task: +1 day, +3 days, +1 week or a picked later day. It leaves What's on
+ *  today and the plans until then, and is due again that day; when she does it, the next due counts from then. */
+function openSnooze(t, day, back) {
+  const opt = (n, l) => '<button type="button" class="sec wide" data-sn="' + C.addDays(day, n) + '">' + l + ' <small>(' + esc(C.fmtMonthDay(C.addDays(day, n))) + ')</small></button>';
+  openSheet('<h3>💤 Sleep until…</h3><p class="hint">' + esc(t.name) + ' leaves today\'s list and your plans, and is due again on the day you choose.</p>' +
+    '<div class="snbtns">' + opt(1, '+1 day') + opt(3, '+3 days') + opt(7, '+1 week') +
+    '<button type="button" class="sec wide" data-snpick>📅 Pick a date</button><input type="date" id="sn_date" class="vh" tabindex="-1" aria-hidden="true" min="' + C.addDays(day, 1) + '"></div>' +
+    '<div class="btns"><button type="button" class="sec" data-sncancel>Cancel</button></div>', back || null);
+  const go = until => { closeSheet(); act('sleep-until', () => C.sleepTask(S.db, t.id, day, until, new Date()), '💤 Sleeping until ' + C.fmtMonthDay(until)); };
+  $('sn_date').onchange = e => { if (e.target.value > day) go(e.target.value); };
+  $('sheet').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.sn) return go(b.dataset.sn);
+    if ('snpick' in b.dataset) return openDatePick($('sn_date'), 'Sleep until');
+    if ('sncancel' in b.dataset) closeSheet();
+  };
+}
 function openDetail(id) {
   S.detail = { id, month: S.viewDay.slice(0, 8) + '01', form: null };
   drawDetail();
@@ -2598,6 +2687,7 @@ function drawDetail() {
   // MR-43 order: stat boxes → goal and Last → Skip / Not today → graph or calendar → Edit (Basics / Advanced with Steps / Recent) → action row
   if (t.type === 'daily' || g) h += '<button class="sec wide" data-d="skip">' + (s.skipped ? '⏭️ Skipped today (tap to undo)' : '⏭️ Skip today (keeps streak)') + '</button>'; // DET-10
   if (!(t.type === 'recurring' && s.resting && !s.hidden)) h += '<button class="sec wide" data-d="hide">' + (s.hidden ? '🚫 Hidden today (tap to undo)' : '🚫 Not today') + '</button>'; // DET-11
+  if (t.type === 'recurring' && !s.resting && !s.sleeping && !s.paused && !t.archived) h += '<button class="sec wide" data-d="snooze">💤 Sleep until…</button>'; // 0.1.11 change 8: beside Not today
   if (!simple) h += graphHtml(t, D.month, vd, td, cs);
   h += '<h4>Edit</h4><div id="f_box"></div>';
   // MR-43: one action row at the very bottom; the separate 🔔 button is gone (the reminder is set under Advanced)
@@ -2619,10 +2709,12 @@ function drawDetail() {
     const k = b.dataset.d, now = new Date();
     if (k === 'close') return closeSheet();
     if (k === 'early') {
-      if (t.type === 'one-time') act('early', () => C.update(S.db, 'tasks', t.id, { sleepUntil: '' }, now), '📅 Awake today');
+      if (t.type === 'recurring' && s.sleeping) act('early', () => C.wakeTask(S.db, t.id, vd, now), '⏰ Awake today'); // 0.1.11 change 8
+      else if (t.type === 'one-time') act('early', () => C.update(S.db, 'tasks', t.id, { sleepUntil: '' }, now), '📅 Awake today');
       else act('early', () => C.update(S.db, 'tasks', t.id, { dueEarlyDay: vd }, now), '📅 Due today!');
       return closeSheet();
     }
+    if (k === 'snooze') { ctl.read(); return openSnooze(t, vd, () => { S.detail = D; if (S.db.tasks[t.id] && C.live(S.db.tasks[t.id])) drawDetail(); }); } // 0.1.11 change 8
     if (k === 'sleep') { act('sleep', () => C.update(S.db, 'tasks', t.id, { dueEarlyDay: '' }, now), '😴 Back to sleep'); return closeSheet(); }
     if (k === 'skip') { act('skip', () => C.setMark(S.db, t.id, vd, 'skip', !s.skipped, now), s.skipped ? '↩️ Skip removed' : '⏭️ Skipped, streak kept'); ctl.read(); return drawDetail(); }
     if (k === 'hide') { act('hide', () => C.setMark(S.db, t.id, vd, 'hide', !s.hidden, now), s.hidden ? '↩️ Unhidden' : '🚫 Hidden for today'); ctl.read(); return drawDetail(); }
@@ -2751,7 +2843,8 @@ function renderSettings(p) {
     (!Backups.idb ? '<div class="hint">Backups aren\'t available in this browser.</div>'
       : S.backups.length ? S.backups.map(b => '<div class="drow"><div><b>' + esc(C.fmtDay(b.day, today())) + '</b><span>' + (b.reason ? 'Before ' + (b.reason === 'import' ? 'an import' : b.reason === 'sync' ? 'sync' : 'a restore') + ' · ' : '') + plural(b.tasks, 'task') + ' · ' + b.entries + (b.entries === 1 ? ' entry' : ' entries') + '</span></div><button class="opt" data-bak="' + esc(b.id) + '">Restore</button></div>').join('')
         : '<div class="hint">No backups yet.</div>') + '<div id="s_rest"></div></div>' +
-    '<div class="fcard"><div class="hint">Storage: ' + (Store.mode === 'idb' ? 'this device (IndexedDB)' : Store.mode === 'ls' ? 'this device (fallback storage, smaller)' : 'not saving') + '</div><div class="hint">' + esc(C.APP_NAME) + ' version ' + esc(C.VERSION) + '</div></div>';
+    '<div class="fcard"><div class="hint">Storage: ' + (Store.mode === 'idb' ? 'this device (IndexedDB)' : Store.mode === 'ls' ? 'this device (fallback storage, smaller)' : 'not saving') + '</div><div class="hint">' + esc(C.APP_NAME) + ' version ' + esc(C.VERSION) + '</div>' +
+      '<div id="upd_box">' + updReadyHtml() + '</div><div class="updrow"><button class="sec" data-upd="now">Update now</button><span class="hint" id="upd_note" role="status">' + esc(S.updNote || '') + '</span></div></div>'; // 0.1.11 change 1
   p.innerHTML = h;
   showImportPreview();
 }
@@ -3518,6 +3611,7 @@ function onClick(e) {
   if (t.closest('[data-rmfix]')) { S.tab = 'more'; S.more = 'settings'; render(); const c = $('rm_card'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'start' }); return; } // REM-12
   const rmb = t.closest('#pane-more [data-rm]'); if (rmb) { const k = rmb.dataset.rm; if (k === 'here') return remindersHere(false); if (k === 'key') { const v = ($('rm_key').value || '').trim(); if (v && !/^[A-Za-z0-9_-]{80,100}$/.test(v)) return toast('That doesn\'t look like a reminder public key'); C.setShared(S.db, 'vapidPublic', v, new Date()); save(); render(); return toast(v ? '🔔 Reminder key saved' : 'Reminder key removed'); } return pushAction(k); }
   const sy = t.closest('#pane-more [data-sy]'); if (sy) { const k = sy.dataset.sy; return k === 'setup' ? openSyncSetup(false) : k === 'change' ? openSyncSetup(true) : k === 'forget' ? openSyncForget() : k === 'rename' ? openSyncRename() : syncKick('now'); }
+  if (t.closest('#pane-more [data-upd]')) return updateNow(); // 0.1.11 change 1
   const xp = t.closest('#pane-more [data-xp]'); if (xp) return xp.dataset.xp === 'backup' ? downloadBackup() : openExport(xp.dataset.xp); // EXP-1..4
   const sa = t.closest('[data-saway]'); if (sa) return awayAction(sa.dataset.saway); // WB-1: Away in Settings
   if (t.closest('[data-awayopen]')) return openAway(); // Q15: change the end date
@@ -3729,12 +3823,13 @@ async function boot() {
   render(); welcomeBack();
   S.booted = true;
   if (SY && S.syncHolder) { if (dc && dc.ran) syncKick('day'); else syncKick('change'); syncLoop(); }
-  if (S.device.lastVersion && S.device.lastVersion !== C.VERSION) toast('🆕 Updated to v' + C.VERSION); // APP-6
+  if (S.device.lastVersion && S.device.lastVersion !== C.VERSION) toast('🆕 Updated to ' + C.VERSION); // APP-6
   S.device.lastVersion = C.VERSION; saveDevice();
   setInterval(checkDay, 30000);
   setInterval(timerTickUI, 250); // 4 times a second, so the shown second never skips (a 1 s timer drifts and jumps 2 s now and then); only changed text is written
   if (bakOk) maybeBackup();
   swRegister().then(pushCheck);
+  updateCheck(true); document.addEventListener('visibilitychange', () => { if (!document.hidden) updateCheck(false); }); // 0.1.11: the quiet "new version is ready" line
   if (/^#smoke/.test(location.hash)) window.__smoke = { S, sync: () => SY, openSyncQuestion, render, doImport, openDetail, tick, timerTickUI, celebrate, drainPopups, toast }; // used only by the headless smoke check
 }
 boot();

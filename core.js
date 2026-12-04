@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.10'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
+const VERSION = '0.1.11'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -18,7 +18,7 @@ const STORAGE = {
   idbBackups: 'dbeta-backups',  // separate IndexedDB database for the daily on-device backups (BAK-*)
   idbBackupMeta: 'dbeta-bak-meta', // its small list rows (day, counts)
   idbBackupData: 'dbeta-bak-data', // its full copies, read only when restoring
-  cachePrefix: 'dbeta-cache-'   // reserved for the offline-cache slice
+  cachePrefix: 'dbeta-cache-'   // the service worker's caches (sw.js has the same prefix; tools\stamp.js checks they agree)
 };
 const CATS = ['growth', 'home', 'work'];
 const CAT_LABEL = { growth: 'Growth', home: 'Home', work: 'Work' };
@@ -651,7 +651,8 @@ function normTask(f) {
   if (t.type !== 'recurring') { t.cadenceDays = 0; t.repeat = 'interval'; t.weekdays = []; }
   if (t.repeat === 'weekdays') { t.cadenceDays = 0; t.weekdays = (t.weekdays || []).map(Number).filter(d => d >= 0 && d <= 6).sort(); }
   else t.weekdays = [];
-  if (t.type !== 'one-time') { t.sleepUntil = ''; t.dueDate = ''; }
+  if (t.type !== 'one-time') { if (t.type !== 'recurring') t.sleepUntil = ''; t.dueDate = ''; } // 0.1.11 change 8: a recurring task can sleep too
+  if (t.type !== 'recurring' || !Array.isArray(t.sleeps)) delete t.sleeps; // [[from, until], ...]: days she put it to sleep (streaks step over them)
   t.steps = (t.steps || []).filter(s => s && String(s.text || '').trim()).map(s => ({ id: s.id || rid('st'), text: String(s.text).trim() }));
   if (t.log !== 'count') t.unit = '';
   if (t.log === 'done' && t.points.mode === 'rate') t.points = { mode: 'none', fixed: 0, amount: 0, per: 0 };
@@ -685,6 +686,7 @@ function addTask(db, fields, now) {
   const t = normTask(Object.assign({}, fields, { id: rid('t') }, fields.goal !== undefined ? withGoal({ goals: [] }, fields.goal, '') : {}));
   delete t.goal;
   if (currentGoal(t) && t.type === 'one-time' && currentGoal(t).period !== 'total') t.goals = [];
+  clampSleep(t, dayFor(now || new Date(), db.settings.resetHour)); // 0.1.11 change 14: the due date wins over Sleep until
   if (t.group) t.group = ensureGroup(db, t.group, now);
   if (t.group) { // land right after the group's last member so it shows inside the folder
     const mem = Object.values(db.tasks).filter(x => live(x) && x.type === t.type && groupKey(x.group) === groupKey(t.group));
@@ -704,6 +706,7 @@ function orderAfterGroup(db, members) {
 function editTask(db, id, fields, viewDay, now) {
   const cur = db.tasks[id];
   const next = normTask(Object.assign(clone(cur), fields));
+  clampSleep(next, dayFor(now || new Date(), db.settings.resetHour)); // 0.1.11 change 14
   if ('goal' in fields) Object.assign(next, withGoal(cur, fields.goal, viewDay, db.settings.weekStart));
   delete next.goal;
   next.group = next.group ? ensureGroup(db, next.group, now) : '';
@@ -756,10 +759,13 @@ function hasPoints(task) { const p = task.points || {}; return (p.mode === 'fixe
 function makeEntry(db, f, now) {
   const d = now || new Date();
   const e = { id: rid('e'), kind: f.kind, at: iso(d), tz: -d.getTimezoneOffset(), day: f.day, deletedAt: null };
-  ['taskId', 'sessionId', 'name', 'category', 'taskType', 'minutes', 'seconds', 'count', 'unit', 'points', 'done', 'originalDay', 'source', 'note', 'fin', 'rate', 'pomo', 'workSeconds', 'breakSeconds', 'workedAt', 'ptsSet', 'phases']
+  ['taskId', 'sessionId', 'name', 'category', 'taskType', 'minutes', 'seconds', 'count', 'unit', 'points', 'done', 'originalDay', 'source', 'note', 'fin', 'rate', 'pomo', 'workSeconds', 'breakSeconds', 'workedAt', 'ptsSet', 'phases', 'listed']
     .forEach(k => { if (f[k] != null && f[k] !== '') e[k] = f[k]; });
   if (e.points == null) e.points = 0;
   if (e.done == null) e.done = 0;
+  // 0.1.11 change 11 (rule 3): a completion notes that the task was on that day's What's on today, so a later settings change
+  // can't take a task she already did off that day's list
+  if (e.done > 0 && e.taskId && e.listed == null && live(db.tasks[e.taskId]) && todayList(db, e.day).main.indexOf(e.taskId) >= 0) e.listed = 1;
   return touch(db, 'entries', e, now);
 }
 /** Per-task contributions: THE one place every number on screen is computed from. Cached per db revision. */
@@ -770,7 +776,7 @@ function index(db) {
   const byTask = {};
   Object.values(db.entries).forEach(e => {
     if (!live(e) || !e.taskId || (e.kind !== 'task' && e.kind !== 'timer')) return;
-    (byTask[e.taskId] = byTask[e.taskId] || []).push({ taskId: e.taskId, day: e.day, at: e.at, minutes: e.minutes || 0, seconds: e.seconds || 0, count: e.count || 0, points: e.points || 0, done: e.done || 0, fin: e.fin || 0, entryId: e.id });
+    (byTask[e.taskId] = byTask[e.taskId] || []).push({ taskId: e.taskId, day: e.day, at: e.at, minutes: e.minutes || 0, seconds: e.seconds || 0, count: e.count || 0, points: e.points || 0, done: e.done || 0, fin: e.fin || 0, listed: e.listed || 0, entryId: e.id });
   });
   const marks = {};
   const steps = {};
@@ -843,12 +849,13 @@ function taskState(db, task, viewDay, now) {
   const early = task.dueEarlyDay === viewDay;
   if (task.type === 'one-time') {
     s.finished = oneTimeFinished(task, cs);
-    s.sleeping = !!task.sleepUntil && task.sleepUntil > viewDay;
+    s.sleeping = oneTimeAsleep(task, viewDay);
     if (task.dueDate) s.dueDateIn = daysBetween(viewDay, task.dueDate); // DUE-2: 0 = due today, < 0 = overdue
   } else if (task.type === 'recurring') {
     const r = recurInfo(task, cs, viewDay, createdDayOf(db, task), d => awayOn(db, d));
     s.never = r.never; s.dueIn = r.dueIn; s.paused = !!r.paused;
-    s.resting = !r.due && !early;
+    s.sleeping = !!r.sleeping; // 0.1.11 change 8: put to sleep until a later day
+    s.resting = !r.due && !early && !s.sleeping;
   } else if (task.type === 'daily') {
     // MR-44: on today an hourly goal keeps the task on the list until this hour's goal is met; it comes back each new hour.
     // Past days, streaks and complete days still use doneOnDay.
@@ -863,7 +870,44 @@ function taskState(db, task, viewDay, now) {
 /** Is a recurring task due on a day? Every-N-days counts calendar days from the last completion;
  *  weekday tasks are due on the latest chosen weekday not yet done since (WKD-2: a missed day stays due
  *  until done or until the next chosen weekday replaces it, so it never piles up). */
-function recurInfo(task, cs, day, created, isAway) { // isAway (W3): a "pauses while away" task is not due on Away days
+function recurInfo(task, cs, day, created, isAway) { // 0.1.11 change 8: asleep until a later day, then due that day (not "overdue")
+  const r = recurAway(task, cs, day, created, isAway), sl = sleepOn(task, day), su = task.sleepUntil;
+  if (sl) return Object.assign({}, r, { due: false, sleeping: true, dueIn: daysBetween(day, sl[1]) });
+  return r.due && su && su <= day ? Object.assign({}, r, { dueIn: Math.max(r.dueIn, -daysBetween(su, day)) }) : r; // overdue counts from the wake day
+}
+/** 0.1.11 change 14: the latest day a one-time task may sleep until: the day before its due date, when DUE-3 puts it on the
+ *  list ("due tomorrow"). '' when it has no due date (no limit). */
+function sleepCap(task) { return task && task.type === 'one-time' && task.dueDate ? addDays(task.dueDate, -1) : ''; }
+/** Store-time form of the same rule: a sleep past the cap becomes the cap, or is cleared when the cap is today or earlier. */
+function clampSleep(t, todayK) {
+  const cap = sleepCap(t);
+  if (cap && t.sleepUntil && t.sleepUntil > cap) t.sleepUntil = cap > todayK ? cap : '';
+  return t;
+}
+/** Is a one-time task asleep on a day? Its due date always wins: a sleep (typed, older, or synced from another device) never
+ *  hides it from the day before its due date on. */
+function oneTimeAsleep(task, day) {
+  if (!task.sleepUntil || !(task.sleepUntil > day)) return false;
+  const cap = sleepCap(task);
+  return !cap || day < cap;
+}
+/** 0.1.11 change 8: the sleep [from, until) covering a day, if any. Only the days she chose: a past day before she put it to
+ *  sleep keeps what it was. */
+function sleepOn(task, day) { return task.type === 'recurring' && Array.isArray(task.sleeps) ? task.sleeps.find(p => p[0] <= day && day < p[1]) || null : null; }
+/** 0.1.11 change 8: put a due recurring task to sleep from `day` until `until` (a later day), when it is due again. */
+function sleepTask(db, taskId, day, until, now) {
+  const t = db.tasks[taskId];
+  if (!live(t) || t.type !== 'recurring' || !(until > day)) return null;
+  const sleeps = (Array.isArray(t.sleeps) ? t.sleeps.filter(p => p[1] <= day) : []).concat([[day, until]]).slice(-20);
+  return update(db, 'tasks', taskId, { sleepUntil: until, sleeps }, now);
+}
+/** Wake it now (Due early on a sleeping task): the sleep ends on `day`. */
+function wakeTask(db, taskId, day, now) {
+  const t = db.tasks[taskId]; if (!live(t)) return null;
+  const sleeps = (Array.isArray(t.sleeps) ? t.sleeps : []).map(p => (p[0] <= day && day < p[1] ? [p[0], day] : p)).filter(p => p[1] > p[0]);
+  return update(db, 'tasks', taskId, t.type === 'recurring' ? { sleepUntil: '', sleeps } : { sleepUntil: '' }, now);
+}
+function recurAway(task, cs, day, created, isAway) { // isAway (W3): a "pauses while away" task is not due on Away days
   const r = recurPlain(task, cs, day, created);
   if (!isAway || task.awayMode !== 'pause') return r; // "keeps its schedule" tasks are unchanged and can be overdue after a trip (Q11)
   if (isAway(day)) return Object.assign({}, r, { due: false, paused: true, dueIn: Math.max(1, r.dueIn == null ? 1 : r.dueIn) });
@@ -896,7 +940,7 @@ function dueAtStart(db, task, day, evenHidden, byType) { // for the day snapshot
   if (task.type === 'daily') return true;
   const before = contributions(db, task.id, addDays(day, -1));
   if (task.type === 'one-time') // DUE-3: due tomorrow, due today and overdue join the main list
-    return !!task.dueDate && daysBetween(day, task.dueDate) <= 1 && !oneTimeFinished(task, before) && !(task.sleepUntil && task.sleepUntil > day);
+    return !!task.dueDate && daysBetween(day, task.dueDate) <= 1 && !oneTimeFinished(task, before) && !oneTimeAsleep(task, day);
   if (task.type !== 'recurring') return false;
   if (task.dueEarlyDay === day) return true;
   return recurInfo(task, before, day, createdDayOf(db, task), d => awayOn(db, d)).due;
@@ -1031,7 +1075,7 @@ function streak(db, task, viewDay, opts) {
   const days = byDay(contributions(db, task.id, viewDay));
   const created = String(task.createdAt || '').slice(0, 10);
   const rangeCs = (a, b) => { const out = []; Object.keys(days).forEach(d => { if (d >= a && d <= b) out.push.apply(out, days[d]); }); return out; };
-  const stepped = (a, b) => { for (let d = a; d <= b; d = addDays(d, 1)) if (hasMark(db, task.id, d, 'skip') || away(d)) return true; return false; };
+  const stepped = (a, b) => { for (let d = a; d <= b; d = addDays(d, 1)) if (hasMark(db, task.id, d, 'skip') || away(d) || sleepOn(task, d)) return true; return false; }; // 0.1.11 change 8: asleep days step over like a skip
   const ws = db.settings.weekStart; let p = periodStart(P, viewDay, ws), n = 0, first = true, guard = 1000;
   while (guard--) {
     const end = periodEnd(P, p, ws) < viewDay ? periodEnd(P, p, ws) : viewDay;
@@ -1052,6 +1096,21 @@ function lastInfo(db, task, viewDay) {
   if (d) return { day: d, kind: 'done' };
   const w = cs.reduce((m, c) => (c.day > m ? c.day : m), '');
   return w ? { day: w, kind: 'work' } : { day: '', kind: 'never' };
+}
+/** 0.1.11 change 3: what the "Add tasks" picker's line under a task shows. Exactly one thing, the first that applies:
+ *  due (a due date, or a recurring task's due status) > goal progress (day/week/month/year goal) > streak > last done > category.
+ *  ui.js words it with the same helpers as the task card. */
+function pickLine(db, task, viewDay, todayK, now) {
+  const s = taskState(db, task, viewDay);
+  if (s.dueDateIn != null && !s.finished) return { kind: 'due', n: s.dueDateIn };
+  if (task.type === 'recurring' && !s.paused && !s.never && s.dueIn != null && (s.dueIn > 0 || !s.resting)) return { kind: 'rdue', state: s }; // the card's recurring status
+  const g = currentGoal(task);
+  if (g && ['day', 'week', 'month', 'year'].indexOf(g.period) >= 0) { const gp = goalProgress(db, task, viewDay, now, todayK); if (gp) return { kind: 'goal', current: gp.current, target: gp.target, period: gp.period }; }
+  const k = taskStreak(db, task, viewDay);
+  if (k > 0) return { kind: 'streak', n: k };
+  const li = lastInfo(db, task, viewDay);
+  if (li.day) return { kind: 'last', n: Math.max(0, daysBetween(li.day, todayK)) };
+  return { kind: 'cat', category: task.category };
 }
 function lastLabel(info, todayK) {
   if (!info.day) return 'Never';
@@ -1090,6 +1149,7 @@ function logTask(db, taskId, o, viewDay, now) {
     minutes: v.minutes || null, count: task.log === 'count' ? v.count : null, unit: task.log === 'count' ? task.unit : null, points: pts, done, fin: fin || null, note: cleanNote(o.note)
   }, now);
   if (done && task.dueEarlyDay) update(db, 'tasks', taskId, { dueEarlyDay: '' }, now);
+  if (done && task.type === 'recurring' && task.sleepUntil) update(db, 'tasks', taskId, { sleepUntil: '' }, now); // 0.1.11 change 8: done, so the next due counts from now
   const after = goalProgress(db, db.tasks[taskId], viewDay, now, viewDay);
   return { ok: true, entry: e, done, goalHit: !!(after && after.met && !(before && before.met)) };
 }
@@ -1668,14 +1728,16 @@ function dayChange(db, now) {
   const today = dayFor(now, db.settings.resetHour);
   if (db.meta.lastDay === today) return { ran: false, today };
   const prev = db.meta.lastDay;
-  if (prev && prev < today) { // record the finished day's list; deterministic id so two devices agree
-    const members = todayList(db, prev).main.slice().sort(); // PLAN-35: the day's "What's on today", hand edits included
-    const id = 'daysnap:' + prev;
-    if (!db.snaps[id]) touch(db, 'snaps', { id, day: prev, members, deletedAt: null }, now);
+  // record each finished day's list; deterministic id so two devices agree. 0.1.11 change 11 rule 4: also the days the app
+  // wasn't opened (at most 60 back), so a later settings change can't rewrite them either
+  for (let d = prev && prev < today ? (daysBetween(prev, today) > 60 ? addDays(today, -60) : prev) : today, k = 0; d < today && k < 61; d = addDays(d, 1), k++) {
+    const members = todayList(db, d).main.slice().sort(); // PLAN-35: the day's "What's on today", hand edits included
+    const id = 'daysnap:' + d;
+    if (!db.snaps[id]) touch(db, 'snaps', { id, day: d, members, deletedAt: null }, now);
     // 0.1.7: which "must finish" saved plans counted on the finished day and the tasks each held, so editing or deleting a
     // plan later doesn't change that day; whether they were done stays live (a late tick still turns the day green)
-    const pid = 'planres:' + prev;
-    if (!db.snaps[pid]) touch(db, 'snaps', { id: pid, day: prev, plans: savedPlanTasks(db, prev), deletedAt: null }, now);
+    const pid = 'planres:' + d;
+    if (!db.snaps[pid]) touch(db, 'snaps', { id: pid, day: d, plans: savedPlanTasks(db, d), deletedAt: null }, now);
   }
   const wd = weekday(today);
   if (wd === 6 || wd === 0) {
@@ -1686,6 +1748,11 @@ function dayChange(db, now) {
       const id = t.id + '|' + today + '|' + kind;
       if (!db.marks[id]) setMark(db, t.id, today, kind, true, now, true);
     });
+  }
+  { // 0.1.11 change 7: once she has an order, a task new to the list gets its place at the bottom, so it stays put after that
+    const list = todayList(db, today).main;
+    let max = Math.max(0, ...Object.values(db.tasks).filter(t => live(t) && t.todayOrder != null).map(t => t.todayOrder));
+    if (max > 0) list.forEach(id => { if (db.tasks[id].todayOrder == null) { max += 1000; update(db, 'tasks', id, { todayOrder: max }, now); } });
   }
   purgeOld(db, now);
   db.meta.lastDay = today;
@@ -1897,7 +1964,12 @@ function todayList(db, day) {
   const tasks = Object.values(db.tasks).filter(t => live(t) && !t.archived && (!createdDayOf(db, t) || createdDayOf(db, t) <= day))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
   const main = [], also = [], hand = {}, edits = {};
-  Object.values(db.dayEdits).forEach(x => { if (live(x) && x.day <= day && (x.op === 'add' || x.op === 'remove')) (edits[x.taskId] = edits[x.taskId] || []).push(x); });
+  let lastOrdDay = '', lastOrd = {}; // 0.1.11 change 7: the latest earlier day's hand order (before todayOrder existed), read as a fallback
+  Object.values(db.dayEdits).forEach(x => {
+    if (!live(x) || x.day > day) return;
+    if (x.op === 'add' || x.op === 'remove') (edits[x.taskId] = edits[x.taskId] || []).push(x);
+    if (x.day < day && x.order != null && x.day >= lastOrdDay) { if (x.day > lastOrdDay) { lastOrdDay = x.day; lastOrd = {}; } lastOrd[x.taskId] = x.order; }
+  });
   // Change 8 (Isabella, 0.1.7): a task that is Not today for this day is placed where it would be (dueAtStart evenHidden), in
   // its usual order, then taken out of the main list and Also available into `sleep` (shown at the very bottom), whether it was
   // marked during the day or at the reset. Unmarking it puts it straight back in its place. Skip is unchanged.
@@ -1910,15 +1982,26 @@ function todayList(db, day) {
     }
     const c = e && e.op === 'add' ? e : !due && carriedAdd(db, t, day, edits[t.id]); // MR-37 (restored, P-BUG-5): a hand-added task stays every day until done
     if (c) hand[t.id] = c.at;
-    if (due || c) { main.push(t.id); return; }
+    const kept = !due && !c && contributions(db, t.id, day, day).some(x => x.done > 0 && x.listed); // 0.1.11 change 11 rule 3: done on the list that day, it stays (crossed off)
+    if (due || c || kept) { main.push(t.id); return; }
     // Change 9 (Isabella, 0.1.7): "Add to What's on today automatically: No" puts a daily or recurring task in Also available on
     // the days its type would have added it (not skipped, sleeping or done that day), one tap from today; never in the list itself
-    if (t.type !== 'one-time') { if (t.autoToday === false && t.type !== 'evergreen' && dueAtStart(db, t, day, true, true) && !(t.sleepUntil && t.sleepUntil > day) && !dayDone(db, t, day)) also.push(t.id); return; }
+    if (t.type !== 'one-time') { if (t.autoToday === false && t.type !== 'evergreen' && dueAtStart(db, t, day, true, true) && !(t.type === 'recurring' ? sleepOn(t, day) : t.sleepUntil && t.sleepUntil > day) && !dayDone(db, t, day)) also.push(t.id); return; }
     const before = contributions(db, t.id, addDays(day, -1));
-    if (oneTimeFinished(t, before) || (t.sleepUntil && t.sleepUntil > day) || hasMark(db, t.id, day, 'skip')) return;
+    if (oneTimeFinished(t, before) || oneTimeAsleep(t, day) || hasMark(db, t.id, day, 'skip')) return;
     if (lastDayEdit(edits[t.id], day) === 'remove') return; // P-BUG-5: removed on an earlier day, it stays out of "Also available" until she adds it again
     also.push(t.id); // PLAN-39
   });
+  // 0.1.11 change 11 rule 4: a finished day keeps the list it was recorded with (its day snapshot), plus the hand edits she
+  // makes on that day later, so changing a task's settings today never changes a past day's list or its complete-day result
+  const snap = db.snaps['daysnap:' + day];
+  if (snap && live(snap)) {
+    const want = new Set(snap.members);
+    Object.values(db.dayEdits).forEach(x => { if (live(x) && x.day === day) { if (x.op === 'add') want.add(x.taskId); if (x.op === 'remove') want.delete(x.taskId); } });
+    const all = Object.values(db.tasks).filter(t => live(t) && want.has(t.id)).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1)); // archived later: still on that day, as planDoneOf counts it
+    main.splice(0, main.length, ...all.filter(t => !hasMark(db, t.id, day, 'skip')).map(t => t.id));
+    also.splice(0, also.length, ...also.filter(id => !want.has(id)));
+  }
   // Change 8: Not today tasks leave both lists for `sleep`, main ones first, each in its own order. W4: no "Also available"
   // on an Away day, so none of its tasks sleep there either.
   const hid = id => hasMark(db, id, day, 'hide'), split = m => ({ main: m.filter(id => !hid(id)), also: awayOn(db, day) ? [] : also.filter(id => !hid(id)), sleep: m.filter(hid).concat(awayOn(db, day) ? [] : also.filter(hid)) });
@@ -1932,7 +2015,8 @@ function todayList(db, day) {
     const placed = out.filter(id => ord(id) != null).sort((a, b) => ord(a) - ord(b));
     return split(placed.concat(out.filter(id => ord(id) == null)));
   }
-  return split(out); // W4 (AWAY-9, PLAN-42): no "Also available" on an Away day; a due one-time task stays in the main list
+  const anyLasting = Object.values(db.tasks).some(t => live(t) && t.todayOrder != null); // the old per-day order counts only until she has a lasting one
+  return split(lastingOrder(db, out, anyLasting ? null : lastOrd)); // W4 (AWAY-9, PLAN-42): no "Also available" on an Away day; a due one-time task stays in the main list
 }
 /** MR-37: a task added by hand on an earlier day carries over each day until it's done (on a day before this one) or
  *  removed. Returns that "add" record, or null. `list` holds the task's add / remove records up to `day`. */
@@ -1969,8 +2053,29 @@ function lastCompletionIn(db, taskId, from, to) {
   return Object.values(db.entries).filter(e => live(e) && e.taskId === taskId && e.done > 0 && e.day >= from && e.day <= to && !e.sessionId)
     .sort((a, b) => (a.day !== b.day ? (a.day < b.day ? 1 : -1) : (a.at < b.at ? 1 : -1)))[0] || null;
 }
+/** 0.1.11 change 7: "What's on today" in her lasting order (todayOrder on the task, kept for later days and synced like alsoOrder).
+ *  Tasks with a place come first in that order; tasks never placed go below them: first those placed by an older per-day reorder
+ *  (lastOrd, data from before 0.1.11), then the rest in the automatic order. */
+function lastingOrder(db, ids, lastOrd) {
+  const to = id => db.tasks[id].todayOrder, lo = id => (lastOrd || {})[id];
+  const placed = ids.filter(id => to(id) != null).sort((a, b) => to(a) - to(b));
+  const old = ids.filter(id => to(id) == null && lo(id) != null).sort((a, b) => lo(a) - lo(b));
+  return placed.concat(old, ids.filter(id => to(id) == null && lo(id) == null));
+}
+/** Write `seq` (the day's list in its new order) as the lasting order. Tasks not on that day's list keep their spot relative to
+ *  the ones around them (a weekly task returns where it was), and everything is renumbered; writes only changed tasks. */
+function writeTodayOrder(db, seq, now) {
+  const all = Object.values(db.tasks).filter(t => live(t) && t.todayOrder != null && seq.indexOf(t.id) < 0).sort((a, b) => a.todayOrder - b.todayOrder);
+  const out = seq.slice();
+  all.forEach(t => { // after the nearest earlier task (in the old lasting order) that is on the list, else first
+    const before = Object.values(db.tasks).filter(u => live(u) && u.todayOrder != null && u.todayOrder < t.todayOrder && out.indexOf(u.id) >= 0).sort((a, b) => b.todayOrder - a.todayOrder)[0];
+    out.splice(before ? out.indexOf(before.id) + 1 : 0, 0, t.id);
+  });
+  out.forEach((id, k) => { const order = (k + 1) * 1000; if (db.tasks[id].todayOrder !== order) update(db, 'tasks', id, { todayOrder: order }, now); });
+}
 /** PLAN-26 on "What's on today": move a task before another (or to the end). Stored as that day's order on its dayEdits records,
- *  so the automatic list for other days is untouched. Writes only the records whose position changed. */
+ *  so that day keeps its own record. 0.1.11 change 7: on today (or a later day) it is also her lasting order for the days after;
+ *  a reorder on a past day changes only that past day. Writes only the records whose position changed. */
 function todayMove(db, day, taskId, beforeTaskId, now) {
   const rest = todayList(db, day).main;
   if (rest.indexOf(taskId) < 0) return null;
@@ -1984,6 +2089,7 @@ function todayMove(db, day, taskId, beforeTaskId, now) {
     if (e) update(db, 'dayEdits', e.id, { order }, now);
     else touch(db, 'dayEdits', { id: day + '|' + id, day, taskId: id, op: 'order', order, at: iso(now), deletedAt: null }, now);
   });
+  if (day >= dayFor(now || new Date(), db.settings.resetHour)) writeTodayOrder(db, rest, now);
   return { ok: true };
 }
 /** WB-20: move a task in that day's "Also available" before another (or to the end). The order is stored on the tasks
@@ -2104,6 +2210,7 @@ function planView(db, planId, day, today) {
     if (today && day < today && start > day) start = day; // P-BUG-6
     if (r.clearedDay && r.clearedDay >= start && r.clearedDay <= day) return; // PLAN-16: cleared until the next refill
     if (plan.kind === 'repeat' && t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(start, -1)))) return; // PLAN-19
+    if (sleepOn(t, day)) return; // 0.1.11 change 8: asleep, it leaves the plan until the day it wakes
     if (hasMark(db, t.id, day, 'hide')) { sleep.push({ taskId: t.id, done: false, sleep: true, start }); return; } // Change 8: Not today sleeps at the bottom, outside done/total
     const cs = contributions(db, t.id, day, start);
     let done, current = null;
@@ -2647,7 +2754,7 @@ const api = {
   groupKey, ensureGroup, groupInfo, groupsList,
   normTask, currentGoal, goalFor, withGoal, addTask, editTask, orderBetween, reorder, setGroup, sortedBy,
   pointsFor, hasPoints, makeEntry, contributions, valueOf, lifetimePoints, tasksDoneOn, index,
-  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, recentValues, investedMinutes,
+  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, pickLine, sleepOn, sleepTask, wakeTask, sleepCap, oneTimeAsleep, recentValues, investedMinutes,
   logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, editEntry, EDIT_REASONS, recentEntries,
   FACES, FACE_WORDS, metricsList, convertMetrics, addMetric, renameMetric, moveMetric, archiveMetric, unarchiveMetric, deleteMetric, metricsOn, ratingOf, setRating, clearRating, dayRatings,
   metricStats, faceOf, trend, metricMonth, pairsFor, pearson, strengthOf, linkSentence, strongestLinks,

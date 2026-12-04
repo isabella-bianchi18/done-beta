@@ -39,8 +39,8 @@ button:active:not(:disabled) { transform: scale(.97); }
 [hidden] { display: none !important; }
 
 /* header: a white card like the old .hdr */
-header { position: sticky; top: 0; z-index: 10; background: var(--bg); padding: max(12px, env(safe-area-inset-top)) 0 6px; }
-.titlebar { display: flex; justify-content: space-between; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px 16px; }
+header { position: sticky; top: 0; z-index: 10; background: var(--bg); padding: max(12px, calc(env(safe-area-inset-top) + 10px)) 0 6px; } /* 0.1.11 change 13: +10 px under a notch, so the sync pill on the card's edge clears it */
+.titlebar { position: relative; /* 0.1.11 change 13: holds the sync pill */ display: flex; justify-content: space-between; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px 16px; }
 .title { font-size: 1.35rem; font-weight: 800; color: var(--accent-dark); } .pts { font-weight: 700; font-size: 1.05rem; }
 .banner { margin-top: 8px; padding: 8px 12px; border-radius: 10px; font-size: .82rem; background: var(--banner); color: var(--banner-text); }
 .banner button { background: none; border: none; color: inherit; font-weight: 700; text-decoration: underline; padding: 0; cursor: pointer; }
@@ -274,6 +274,9 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
    on the row, so the name takes the rest; on a narrow phone a long goal wraps inside the column rather than squeezing the name */
 .prow .pside { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; flex: 0 1 auto; max-width: 36%; min-width: 0; text-align: right; }
 .prow .pside .ppill, .prow .pside .pdue { white-space: normal; overflow-wrap: break-word; max-width: 100%; }
+.snbtns { display: grid; gap: 8px; margin-top: 10px; } .snbtns small { color: var(--dim); font-weight: 400; } /* 0.1.11 change 8: Sleep until… */
+.pmet { white-space: nowrap; } /* 0.1.11 change 6: the met tick stays on the line of the text before it */
+.prow .pside:has(.ppill) { max-width: 50%; } /* 0.1.11 change 6: room for "4/4 times this week ✓" on one line on a phone; longer text still wraps, tick attached */
 .ppill.own { background: transparent; color: var(--dim); box-shadow: inset 0 0 0 1px var(--border); } /* MR-25: the task's own goal, dimmer than a plan goal (old app) */
 .pcard h4.also { margin: 14px 2px 4px; font-size: .85rem; color: var(--dim); }
 .prow .inlog { flex-basis: 100%; }
@@ -296,7 +299,7 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
 .pksh span { font-size: .72rem; color: var(--dim); font-weight: 600; }
 .pkrow { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 2px solid transparent; border-radius: 12px; padding: 10px; margin-bottom: 6px; background: var(--neutral); color: var(--text); cursor: pointer; }
 .pkrow.tint-growth { background: var(--growth-tint); } .pkrow.tint-home { background: var(--home-tint); } .pkrow.tint-work { background: var(--work-tint); }
-.pkn { flex: 1; min-width: 0; } .pkn b { display: block; font-size: .92rem; overflow-wrap: anywhere; } .pkn span { display: block; font-size: .74rem; color: var(--dim); }
+.pkn { flex: 1; min-width: 0; } .pkn b { display: block; font-size: .92rem; overflow-wrap: anywhere; } .pkn span { display: block; font-size: .74rem; color: var(--dim); overflow-wrap: anywhere; }
 .pkck { width: 24px; height: 24px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, .18); flex: none; display: flex; align-items: center; justify-content: center; font-size: .8rem; font-weight: 800; color: #fff; }
 .pkrow.sel { border-color: var(--accent-dark); box-shadow: 0 0 0 2px var(--accent-soft); } .pkrow.sel .pkck { background: var(--accent-dark); border-color: var(--accent-dark); }
 .pkfoot { display: flex; gap: 8px; align-items: center; padding-top: 12px; border-top: 1px solid var(--border); margin-top: 6px; flex: none; }
@@ -407,6 +410,9 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 .tpick { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 12px 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--text); font-weight: 600; cursor: pointer; min-width: 0; }
 .tpn { flex: 1; min-width: 0; overflow-wrap: anywhere; } .chev { color: var(--dim); flex: none; }
 .tptsset { display: flex; align-items: flex-end; gap: 10px; margin-top: 12px; } .tptsset > div { flex: 1; min-width: 0; }
+.updrow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; } .updrow .hint { margin-top: 0; flex: 1 1 160px; min-width: 0; } /* 0.1.11 change 1: Update now */
+.updready { color: var(--accent-dark); } .updready .link { padding: 0; font-size: inherit; }
+.tptsset.ptsnote { flex-wrap: wrap; row-gap: 4px; } .tptsset.ptsnote > .hint { flex: 1 0 100%; margin-top: 0; min-height: 1.25em; overflow-wrap: anywhere; } /* 0.1.11 change 2: a reserved line under the box, so the box keeps its width and the sheet doesn't jump */
 .tauto { flex: none; font-size: .82rem; padding: 10px 4px; }
 .tptsrow { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 8px; } .tptsrow .tpts { margin-top: 0; }
 .tpadj { width: 32px; height: 32px; border-radius: 50%; border: none; background: var(--accent-soft); color: var(--accent-dark); font-weight: 700; font-size: 1rem; cursor: pointer; padding: 0; flex: none; }
@@ -612,7 +618,10 @@ input.vh, .vh { position: absolute !important; left: 0; top: 0; width: 1px !impo
 .tstep.need { border-color: var(--danger, #dc2626); box-shadow: 0 0 0 2px rgba(220, 38, 38, .15); } /* Timer points 3: the box Start needs */
 
 /* ---- Sync (SYNC-PLAN-0.1.9 S5; SYNC-PREP Q2, P15): the quiet pill sits ON the tab bar's top edge, drawn over it, so no tab ever moves */
-.spill { position: absolute; top: -10px; right: max(12px, calc(50% - 228px)); display: inline-block; font-size: 10.5px; line-height: 16px; padding: 1px 8px; border-radius: 9px; background: var(--card); border: 1px solid var(--border); color: var(--dim); font-weight: 600; cursor: pointer; white-space: nowrap; z-index: 1; }
+/* 0.1.11 change 13: the sync pill sits on the header card's top-right corner, straddling its border inside the header's top
+   padding (which already clears the notch: max(12px, safe-area-inset-top)). Absolutely placed, so its text never moves anything. */
+.spill { position: absolute; top: -9px; right: 12px; display: inline-block; font-size: 10px; line-height: 15px; padding: 0 7px; border-radius: 9px; background: var(--card); border: 1px solid var(--border); color: var(--dim); font-weight: 600; cursor: pointer; white-space: nowrap; z-index: 1; opacity: .85; }
+.spill.warn, .spill.err { opacity: 1; }
 .spill[hidden] { display: none; }
 .spill.warn { color: #92400e; background: #fff7e6; border-color: #fcd34d; }
 .spill.err { color: #991b1b; background: #fde2e2; border-color: #fca5a5; }

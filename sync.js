@@ -6,7 +6,7 @@
 'use strict';
 const API = 'https://api.github.com';
 const API_VERSION = '2022-11-28';
-const FIRST_PUSH_MS = 2000, PUSH_GAP_MS = 10000, PUSH_CEILING_PER_HOUR = 300, SERVER_BACKOFF_MS = 30000, RATE_DEFAULT_MS = 60000;
+const FIRST_PUSH_MS = 2000, PUSH_GAP_MS = 3000, PUSH_CEILING_PER_HOUR = 300, SERVER_BACKOFF_MS = 30000, RATE_DEFAULT_MS = 60000;
 const TREE_BATCH_BYTES = 900000; // tree requests stay well under GitHub's request size
 const KEEPALIVE_MAX = 60000;     // a request sent while the page is being hidden must be under 64 KB to use keepalive
 const LOG_KEEP = 10;
@@ -269,7 +269,7 @@ function makeSync(o) {
     check() { return pending || !ready() ? Promise.resolve() : run(doCheck); },
     push(x) { return pending || !ready() ? Promise.resolve() : run(() => doPush(x)); },
     syncNow() { pausedKey = false; pausedUntil = 0; return run(async () => { await doCheck(); if (!pending) await doPush(); }); },
-    /** A change was made here: the first upload goes about 2 s later, then at most one every 10 s, never over 300 an hour. */
+    /** A change was made here: the first upload goes about 2 s later, then at most one every 3 s (0.1.11 change 12; was 10 s), never over 300 an hour. */
     changed() { if (!firstChange) firstChange = now(); },
     async tick(x) {
       const db = o.getDb(); if (!db || !Object.keys(db.meta.dirty).length) { firstChange = 0; return; }
