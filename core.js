@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.8'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
+const VERSION = '0.1.10'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -12,6 +12,9 @@ const STORAGE = {
   idbStore: 'dbeta-records',        // one object per record, key 'collection:id'
   lsFallback: 'dbeta.db',       // whole-database copy, only when IndexedDB is unavailable
   lsDevice: 'dbeta.device',     // this device's own settings (never synced)
+  lsSecret: 'dbeta.secret',     // the sync key, this device only; read by ui.js secretGet and nothing else (K1)
+  lsSyncState: 'dbeta.syncstate', // what this device last read from the sync storage (branch head, file ids); never synced
+  lsSyncPing: 'dbeta.syncping', // a note between this device's tabs: "I saved a change" / "reload, I merged" (N8)
   idbBackups: 'dbeta-backups',  // separate IndexedDB database for the daily on-device backups (BAK-*)
   idbBackupMeta: 'dbeta-bak-meta', // its small list rows (day, counts)
   idbBackupData: 'dbeta-bak-data', // its full copies, read only when restoring
@@ -133,20 +136,48 @@ function newDb(deviceId) {
     schema: 1, epoch: rid('ep'), deviceId: deviceId || rid('dev'),
     tasks: {}, entries: {}, groups: {}, marks: {}, snaps: {}, plans: {}, planRows: {}, dayEdits: {}, metrics: {}, ratings: {}, techs: {}, techUses: {}, aways: {}, badges: {}, shows: {},
     settings: { id: 'settings', resetHour: 4, lastCategory: 'growth', weekStart: 'mon', insights: { batch: true, batchCount: 5, batchMinutes: 10 }, rev: 0 },
-    legacy: {},
+    legacy: {}, shared: newShared(), // shared: what both devices see in data/meta.json (S3)
     meta: { clock: 0, lastDay: '', dirty: {}, importedAt: null },
     _unsaved: {}, _tx: null
   };
 }
 const live = r => !!r && !r.deletedAt;
+// ---------------------------------------------------------------- the sync key (K1): it lives only in this device's dbeta.secret
+// (ui.js secretGet/Set/Forget). Nothing here ever reads it; these two keep it out of text.
+const KEY_RE = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g;
+const KEY_TEXT_FIELDS = ['name', 'note', 'text', 'desc', 'label', 'unit', 'group'];
+function looksLikeKey(text) { KEY_RE.lastIndex = 0; return KEY_RE.test(String(text == null ? '' : text)); }
+/** Every sync message shown on screen goes through this: key-shaped text, "Bearer ..." and the saved key itself become "••••". */
+function redact(text, key) {
+  let s = String(text == null ? '' : text).replace(KEY_RE, '••••').replace(/Bearer\s+\S+/gi, 'Bearer ••••');
+  if (key && String(key).length >= 4) s = s.split(String(key)).join('••••');
+  return s;
+}
+function hasKeyText(rec) {
+  return KEY_TEXT_FIELDS.some(f => typeof rec[f] === 'string' && looksLikeKey(rec[f])) || (Array.isArray(rec.steps) && rec.steps.some(s => s && looksLikeKey(s.text)));
+}
+const FR_SKIP = { id: 1, rev: 1, modifiedAt: 1, modifiedBy: 1, createdAt: 1, fr: 1 }; // bookkeeping, not her data
 function getRec(db, coll, id) { return coll === 'settings' ? db.settings : db[coll][id]; }
 /** The only way records are written. Stamps a Lamport-style rev, remembers the before-copy for undo,
  *  and marks the record for saving (persistence) and for sync (meta.dirty). */
 function touch(db, coll, rec, now) {
+  // T3 (sync-prep K1): a sync key typed or pasted into a name, note or step is refused, so it never reaches synced data
+  // or an export. Only inside an action she makes (an import or a day change never throws on old text).
+  if (db._tx && hasKeyText(rec)) { const e = new Error('looks like a sync key'); e.code = 'looks-like-key'; throw e; }
   const key = coll + ':' + rec.id, prev = getRec(db, coll, rec.id), t = iso(now);
   if (db._tx && !(key in db._tx.before)) db._tx.before[key] = prev ? clone(prev) : null;
   db.meta.clock = Math.max(db.meta.clock, prev && prev.rev || 0) + 1;
   rec.rev = db.meta.clock;
+  // M1 (sync N1): each top-level field that changed remembers the rev that changed it, so two devices editing different
+  // fields of one record both keep their change. Not on creation; a record changed in place stamps every field.
+  if (prev) {
+    const fr = Object.assign({}, prev.fr || {});
+    Object.keys(Object.assign({}, prev, rec)).forEach(k => {
+      if (FR_SKIP[k]) return;
+      if (prev === rec || JSON.stringify(prev[k]) !== JSON.stringify(rec[k])) fr[k] = rec.rev;
+    });
+    rec.fr = fr;
+  }
   rec.modifiedAt = t;
   rec.modifiedBy = db.deviceId;
   if (!rec.createdAt) rec.createdAt = prev && prev.createdAt || t;
@@ -217,7 +248,7 @@ function purgeOld(db, now) {
   let n = 0;
   COLLS.forEach(c => Object.values(db[c]).forEach(r => {
     if (r.deletedAt && !r.purged && Date.parse(r.deletedAt) < cut) {
-      touch(db, c, { id: r.id, deletedAt: r.deletedAt, purged: true, createdAt: r.createdAt }, now); n++;
+      touch(db, c, Object.assign({ id: r.id, deletedAt: r.deletedAt, purged: true, createdAt: r.createdAt }, r.day ? { day: r.day } : {}), now); n++; // the day keeps it in its sync shard
     }
   }));
   Object.values(db.ratings || {}).forEach(r => { // a purged metric takes its ratings with it (metrics-prep M3)
@@ -225,6 +256,326 @@ function purgeOld(db, now) {
     if (!r.purged && m && m.purged) { touch(db, 'ratings', { id: r.id, deletedAt: r.deletedAt || m.deletedAt, purged: true, createdAt: r.createdAt }, now); n++; }
   });
   return n;
+}
+
+// ---------------------------------------------------------------- sync merge (S1; SYNC-2, N1, N3-N5)
+// Record by record, field by field: the higher field stamp (fr, else the record's rev) wins, then the device id; never a
+// clock. Both devices compute the same answer in either order, and merging twice changes nothing.
+const sortedJson = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, kk) => { o[kk] = x[kk]; return o; }, {}) : x));
+const cmpVer = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0);
+const fieldVer = (r, f) => [(r.fr && r.fr[f]) || 0, r.rev || 0, r.modifiedBy || ''];
+const recVer = r => [r.rev || 0, 0, r.modifiedBy || ''];
+function mergeByFrom(a, b, aWins) { // N3: "must finish" histories, one entry per day; the same day keeps the winning side's value
+  const out = {};
+  (aWins ? [b, a] : [a, b]).forEach(list => (list || []).forEach(x => { if (x && x.from != null) out[x.from] = x; }));
+  return Object.keys(out).sort().map(k => out[k]);
+}
+function mergeRec(coll, l, r) {
+  if (!l) return r;
+  if (!r) return l;
+  if (l.rev === r.rev && l.modifiedBy === r.modifiedBy && (l === r || sortedJson(l) === sortedJson(r))) return l; // the same write on both sides
+  const lv = recVer(l), rv = recVer(r), lNewer = cmpVer(lv, rv) > 0 || (cmpVer(lv, rv) === 0 && sortedJson(l) > sortedJson(r));
+  if (l.purged || r.purged) return l.purged && r.purged ? (lNewer ? l : r) : l.purged ? l : r; // a purged marker wins over everything
+  if (coll === 'snaps') { // N5: write-once; the first copy is kept, the same on both devices
+    const lc = l.createdAt || '', rc = r.createdAt || '';
+    return lc < rc ? l : rc < lc ? r : ((l.modifiedBy || '') <= (r.modifiedBy || '') ? l : r);
+  }
+  const out = {}, fr = {};
+  Object.keys(Object.assign({}, l, r)).forEach(k => {
+    if (FR_SKIP[k]) return;
+    const c = cmpVer(fieldVer(l, k), fieldVer(r, k)), lw = c > 0 || (c === 0 && lNewer), w = lw ? l : r;
+    if (k in w && w[k] !== undefined) out[k] = clone(w[k]);
+    if ((k === 'todayMustFrom' || k === 'mustFrom') && sortedJson(l[k]) !== sortedJson(r[k])) out[k] = mergeByFrom(l[k], r[k], lw);
+    const s = Math.max((l.fr && l.fr[k]) || 0, (r.fr && r.fr[k]) || 0); if (s) fr[k] = s;
+  });
+  if (coll === 'shows' && live(l) && live(r)) { // N4: celebrations seen on either device stay seen
+    if (Array.isArray(l.keys) || Array.isArray(r.keys)) out.keys = [...new Set([].concat(l.keys || [], r.keys || []))].sort();
+    if ((Array.isArray(l.labels) || Array.isArray(r.labels)) && l.day === r.day) out.labels = [...new Set([].concat(l.labels || [], r.labels || []))].sort();
+    if (l.level != null || r.level != null) out.level = Math.max(l.level || 0, r.level || 0);
+  }
+  const top = lNewer ? l : r;
+  out.id = l.id; out.rev = top.rev; out.modifiedAt = top.modifiedAt; out.modifiedBy = top.modifiedBy;
+  out.createdAt = [l.createdAt, r.createdAt].filter(Boolean).sort()[0];
+  if (!out.createdAt) delete out.createdAt;
+  if (Object.keys(fr).length) out.fr = fr;
+  return out;
+}
+const SYNC_COLLS = COLLS.concat(['settings']);
+const recsOf = (db, coll) => (coll === 'settings' ? (db.settings ? { settings: db.settings } : {}) : db[coll] || {});
+/** What a merge would do, without changing anything: [{coll, id, rec, toLocal, toRemote}] plus what it would delete here. */
+function mergePlan(local, remote) {
+  const out = [], del = { entries: 0, tasks: 0, plans: 0, total: 0 };
+  SYNC_COLLS.forEach(coll => {
+    const L = recsOf(local, coll), R = recsOf(remote, coll);
+    Object.keys(R).forEach(id => {
+      const l = L[id], r = R[id], m = mergeRec(coll, l, r);
+      if (m === l) return;
+      const sm = sortedJson(m), toLocal = !l || sm !== sortedJson(l), toRemote = m !== r && sm !== sortedJson(r);
+      if (!toLocal) return;
+      out.push({ coll, id, rec: m, toRemote });
+      if (live(l) && !live(m)) { del.total++; if (del[coll] != null) del[coll]++; }
+    });
+  });
+  return { changes: out, deletes: del };
+}
+/** S1: merge another copy's records into this one. Records taken from the other copy are saved here but not sent back
+ *  (no meta.dirty), unless the merged record differs from theirs too; meta.clock moves past every rev seen. */
+function mergeRecords(local, remote) {
+  const plan = mergePlan(local, remote);
+  let maxRev = 0;
+  SYNC_COLLS.forEach(c => Object.values(recsOf(remote, c)).forEach(r => { if (r && r.rev > maxRev) maxRev = r.rev; }));
+  plan.changes.forEach(({ coll, id, rec, toRemote }) => {
+    const key = coll + ':' + id;
+    if (coll === 'settings') local.settings = rec; else local[coll][id] = rec;
+    local._unsaved[key] = 1;
+    if (toRemote) local.meta.dirty[key] = 1; else delete local.meta.dirty[key];
+  });
+  const sh = remote.shared || remote.legacy ? mergeShared(local, remote) : { changed: false };
+  local.meta.clock = Math.max(local.meta.clock, maxRev) + (plan.changes.length ? 1 : 0); // a new clock also refreshes every cached count
+  return { db: local, applied: plan.changes.length, sharedChanged: !!sh.changed, deletes: plan.deletes.total, entriesFromRemote: plan.changes.filter(c => c.coll === 'entries').length };
+}
+
+// ---------------------------------------------------------------- shared values both devices see (data/meta.json)
+// Device names, which device gets reminders, its time zone, the reminder public key and push subscriptions (S3, R2, R4).
+// Each value carries [rev, device] in shared.v, so the later setting wins, the same on both devices.
+const SHARED_FIELDS = ['reminderDevice', 'tz', 'vapidPublic'], SHARED_MAPS = ['devices', 'pushSubs'];
+const newShared = () => ({ devices: {}, pushSubs: {}, reminderDevice: '', tz: '', vapidPublic: '', v: {} });
+function sharedOf(db) { if (!db.shared) db.shared = newShared(); SHARED_MAPS.forEach(m => { db.shared[m] = db.shared[m] || {}; }); db.shared.v = db.shared.v || {}; return db.shared; }
+function setShared(db, field, value, now, entryId) {
+  const sh = sharedOf(db), vk = entryId ? field + '.' + entryId : field;
+  db.meta.clock += 1;
+  if (entryId) { if (value == null) delete sh[field][entryId]; else sh[field][entryId] = value; } else sh[field] = value;
+  sh.v[vk] = [db.meta.clock, db.deviceId];
+  db.meta.dirty['meta:shared'] = 1; db._unsaved['head:db'] = 1;
+  return sh;
+}
+function mergeShared(local, remote) { // returns {changed, newer}: whether this copy took something, and whether it holds something newer
+  const L = sharedOf(local), R = remote.shared || newShared(), keys = new Set(Object.keys(L.v).concat(Object.keys(R.v || {})));
+  let changed = false, newer = false;
+  keys.forEach(vk => {
+    const lv = L.v[vk] || [0, ''], rv = (R.v || {})[vk] || [0, ''], c = (lv[0] - rv[0]) || (lv[1] < rv[1] ? -1 : lv[1] > rv[1] ? 1 : 0);
+    if (c > 0) { newer = true; return; }
+    if (c === 0) return;
+    const dot = vk.indexOf('.'), f = dot < 0 ? vk : vk.slice(0, dot), id = dot < 0 ? null : vk.slice(dot + 1);
+    if (id == null) L[f] = clone(R[f]); else if (R[f] && id in R[f]) L[f][id] = clone(R[f][id]); else delete L[f][id];
+    L.v[vk] = rv.slice(); changed = true;
+    if (rv[0] > local.meta.clock) local.meta.clock = rv[0];
+  });
+  if ((!local.legacy || !Object.keys(local.legacy).length) && remote.legacy && Object.keys(remote.legacy).length) { local.legacy = clone(remote.legacy); changed = true; } // N6: set once per epoch
+  if (changed) local._unsaved['head:db'] = 1;
+  if (newer) local.meta.dirty['meta:shared'] = 1; else if (changed) delete local.meta.dirty['meta:shared'];
+  return { changed, newer };
+}
+
+// ---------------------------------------------------------------- shards (S3): the files in the sync storage
+// data/meta.json, data/core.json, data/state.json, data/entries-YYYY-MM.json, data/days-YYYY-MM.json. Records sorted by id,
+// keys in a fixed order, one record per line, so an unchanged shard is byte-identical and is never uploaded.
+const SHARD_OF = { tasks: 'core', groups: 'core', plans: 'core', planRows: 'core', metrics: 'core', techs: 'core', settings: 'core',
+  aways: 'state', badges: 'state', shows: 'state', entries: 'entries', marks: 'days', dayEdits: 'days', snaps: 'days', ratings: 'days', techUses: 'days' };
+const SHARD_COLLS = { core: ['tasks', 'groups', 'plans', 'planRows', 'metrics', 'techs', 'settings'], state: ['aways', 'badges', 'shows'], entries: ['entries'], days: ['marks', 'dayEdits', 'snaps', 'ratings', 'techUses'] };
+function shardPath(coll, rec) {
+  const s = SHARD_OF[coll];
+  if (!s) return null;
+  if (s === 'core' || s === 'state') return 'data/' + s + '.json';
+  const m = /(\d{4}-\d\d)-\d\d/.exec(rec.day || '') || /(\d{4}-\d\d)-\d\d/.exec(rec.id || '');
+  return 'data/' + s + '-' + (m ? m[1] : 'none') + '.json';
+}
+function metaFile(db) {
+  const sh = sharedOf(db);
+  return '{\n' + [['schema', db.schema], ['epoch', db.epoch], ['legacy', db.legacy || {}]].concat(SHARED_MAPS.concat(SHARED_FIELDS, ['v']).sort().map(k => [k, sh[k]]))
+    .map(([k, v]) => JSON.stringify(k) + ':' + sortedJson(v == null ? '' : v)).join(',\n') + '\n}\n';
+}
+/** {path: text} for every shard, or only the shards holding a record marked for sync (and meta.json when shared changed). */
+function shardFiles(db, onlyDirty) {
+  const want = onlyDirty ? {} : null;
+  if (onlyDirty) Object.keys(db.meta.dirty).forEach(key => {
+    const i = key.indexOf(':'), coll = key.slice(0, i), id = key.slice(i + 1);
+    if (coll === 'meta') { want['data/meta.json'] = 1; return; }
+    const rec = getRec(db, coll, id); if (rec) { const p = shardPath(coll, rec); if (p) want[p] = 1; }
+  });
+  const groups = {};
+  SYNC_COLLS.forEach(coll => Object.values(recsOf(db, coll)).forEach(rec => {
+    const p = shardPath(coll, rec); if (!p || (want && !want[p])) return;
+    (groups[p] = groups[p] || {})[coll] = (groups[p][coll] || []).concat([rec]);
+  }));
+  const out = {};
+  if (!want || want['data/meta.json']) out['data/meta.json'] = metaFile(db);
+  Object.keys(groups).sort().forEach(p => {
+    const kind = SHARD_OF[Object.keys(groups[p])[0]];
+    out[p] = '{\n' + SHARD_COLLS[kind].filter(c => groups[p][c]).map(c => JSON.stringify(c) + ':[\n' +
+      groups[p][c].slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map(sortedJson).join(',\n') + '\n]').join(',\n') + '\n}\n';
+  });
+  return out;
+}
+/** A db-like copy from shard texts (all of them, or only the ones that changed). Without core.json it has no settings. */
+function fromShards(files, deviceId) {
+  const db = newDb(deviceId), paths = Object.keys(files || {});
+  db.settings = null; db.empty = !paths.length; db.partial = !files['data/core.json'];
+  paths.forEach(p => {
+    const o = JSON.parse(files[p]);
+    if (p === 'data/meta.json') {
+      db.schema = o.schema || 1; db.epoch = o.epoch; db.legacy = o.legacy || {};
+      db.shared = newShared(); SHARED_MAPS.concat(SHARED_FIELDS, ['v']).forEach(k => { if (o[k] != null && o[k] !== '') db.shared[k] = o[k]; });
+      return;
+    }
+    Object.keys(o).forEach(coll => (o[coll] || []).forEach(rec => {
+      if (!rec || !rec.id || !SHARD_OF[coll]) return;
+      if (coll === 'settings') { db.settings = db.settings ? mergeRec(coll, db.settings, rec) : rec; return; }
+      const cur = db[coll][rec.id]; db[coll][rec.id] = cur ? mergeRec(coll, cur, rec) : rec; // a record seen in two files (it moved month)
+      if (rec.rev > db.meta.clock) db.meta.clock = rec.rev;
+    }));
+  });
+  if (!files['data/meta.json']) db.epoch = null;
+  return db;
+}
+/** "Use the other copy" and a fresh device: this device becomes the other copy, keeping its own device id. */
+function adoptRemote(remote, deviceId) {
+  const db = newDb(deviceId);
+  COLLS.forEach(c => { db[c] = clone(remote[c] || {}); });
+  if (remote.settings) db.settings = clone(remote.settings);
+  db.epoch = remote.epoch; db.schema = remote.schema || 1; db.legacy = clone(remote.legacy || {}); db.shared = clone(remote.shared || newShared());
+  let mx = 0; SYNC_COLLS.forEach(c => Object.values(recsOf(db, c)).forEach(r => { if (r.rev > mx) mx = r.rev; }));
+  Object.values(db.shared.v || {}).forEach(v => { if (v[0] > mx) mx = v[0]; });
+  db.meta.clock = mx; db.meta.dirty = {}; db._unsaved = {}; db._needFullSave = true;
+  return db;
+}
+/** "Keep this device's data": a new dataset, so the other device asks once and takes this one. */
+function startEpoch(db) { db.epoch = rid('ep'); db._unsaved['head:db'] = 1; return db.epoch; }
+
+// ---------------------------------------------------------------- reminders (R1; REM-2..7, 9, 10, 13, 14)
+// One set of rules for the app and the sender job (old B8): the job loads this file in Node and calls remindersDue.
+// Times are wall-clock "HH:MM" in the reminder device's saved time zone (shared.tz, REM-11), never UTC by accident (B10).
+function validTz(tz) { if (!tz) return false; try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch (e) { return false; } }
+function tzParts(ms, tz) {
+  const p = {}; new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date(ms)).forEach(x => { p[x.type] = x.value; });
+  return { y: +p.year, m: +p.month, d: +p.day, h: +p.hour % 24, mi: +p.minute };
+}
+const tzDay = (ms, tz) => { const p = tzParts(ms, tz); return dayKey(p.y, p.m, p.d); };
+function tzMoment(day, hhmm, tz) { // the instant a wall-clock time happens on that day in that zone (DST-safe; a skipped hour moves forward)
+  const p = parseDay(day), [h, mi] = hhmm.split(':').map(Number), want = Date.UTC(p.y, p.m - 1, p.d, h, mi);
+  let t = want;
+  for (let i = 0; i < 3; i++) { const q = tzParts(t, tz), seen = Date.UTC(q.y, q.m - 1, q.d, q.h, q.mi); if (seen === want) break; t += want - seen; }
+  return t;
+}
+/** "9:00", "09:00" -> "09:00"; anything else -> null (shown in diagnostics, never sent). */
+function normTime(s) { const m = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(String(s == null ? '' : s)); if (!m || +m[1] > 23 || +m[2] > 59) return null; return pad(+m[1]) + ':' + m[2]; }
+function remindsOn(db, t, r, day) { // the reminder's schedule (REM-4, REM-5)
+  const wd = weekday(day);
+  if (r.freq === 'recurring-due' || t.type === 'recurring') { // once, on the day it becomes due: due today, and yesterday it either wasn't due or got done (an overdue task doesn't remind again)
+    const y = addDays(day, -1);
+    return dueAtStart(db, t, day, true, true) && (!dueAtStart(db, t, y, true, true) || dayDone(db, t, y));
+  }
+  if (r.freq === 'weekly') return wd === +r.weekday;
+  if (r.freq === 'monthly') { const p = parseDay(day); return r.dayOfMonth === 'last' ? p.d === daysInMonth(p.y, p.m) : p.d === +r.dayOfMonth; } // months without that day are skipped
+  if (r.freq === 'once') return r.date === day;
+  const days = Array.isArray(r.days) && r.days.length ? r.days.map(Number) : [0, 1, 2, 3, 4, 5, 6];
+  return days.indexOf(wd) >= 0;
+}
+function reminderMet(db, t, day) { // REM-6: the goal or requirement for the current period is already met (plan-timer completions count)
+  if (t.type === 'one-time') return oneTimeFinished(t, contributions(db, t.id));
+  const g = currentGoal(t);
+  if (g && g.period !== 'hour' && g.period !== 'day') { const gp = goalProgress(db, t, day, null, day); if (gp && gp.met) return true; }
+  return dayDone(db, t, day);
+}
+const REM_LOOKBACK_MS = 36 * 3600000; // a run that was skipped for hours still sends what it missed (REM-2), but not days of it
+/** [{taskId, occurrence, title, body, at}] due between lastRunMs (exclusive) and nowMs, not already in sent ({'taskId|day': 1}). */
+function remindersDue(db, nowMs, lastRunMs, sent, opts) {
+  const tz = (opts && opts.tz) || sharedOf(db).tz, out = [];
+  if (!validTz(tz)) return out;
+  sent = sent || {};
+  const from = Math.max(lastRunMs == null ? nowMs - 3600000 : lastRunMs, nowMs - REM_LOOKBACK_MS), rh = db.settings.resetHour || 0;
+  const days = []; for (let d = addDays(tzDay(from, tz), -1); d <= tzDay(nowMs, tz); d = addDays(d, 1)) days.push(d);
+  const appDay = (day, hhmm) => (+hhmm.slice(0, 2) < rh ? addDays(day, -1) : day); // the app's day for that moment (DAY-1)
+  const fire = (id, day, hhmm, mk) => {
+    const occ = id + '|' + day; if (sent[occ]) return;
+    const at = tzMoment(day, hhmm, tz); if (!(at > from && at <= nowMs)) return;
+    const x = mk(appDay(day, hhmm)); if (x) out.push(Object.assign({ taskId: id, occurrence: day, at }, x));
+  };
+  Object.values(db.tasks).forEach(t => {
+    const r = t.reminder; if (!live(t) || t.archived || !r || !r.on) return;
+    const hhmm = normTime(r.time); if (!hhmm) return;
+    days.forEach(day => {
+      if (!remindsOn(db, t, r, day)) return;
+      fire(t.id, day, hhmm, ad => {
+        if (awayOn(db, ad) && !(t.type === 'recurring' && t.awayMode === 'keep')) return null; // REM-7, AWAY-4
+        if (reminderMet(db, t, ad)) return null;
+        return { title: t.name, body: t.type === 'recurring' ? 'This is due again today.' : 'Reminder from your task list.' }; // REM-9
+      });
+    });
+  });
+  const rp = db.settings.remindPlan, pt = rp && rp.on ? normTime(rp.time) : null; // REM-14
+  if (pt) days.forEach(day => fire('plan', day, pt, ad => {
+    if (awayOn(db, ad)) return null;
+    const p = planDoneOf(db, ad), left = p.n && !p.done ? todayMembers(db, ad).filter(id => db.tasks[id] && !dayDone(db, db.tasks[id], ad)).length : 0;
+    return left ? { title: 'Finish today\'s plan', body: 'Still to do today: ' + left + (left === 1 ? ' task' : ' tasks') } : null;
+  }));
+  return out.sort((a, b) => a.at - b.at);
+}
+const hashId = s => { let h = 0x811c9dc5; String(s).split('').forEach(c => { h ^= c.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; }); return h.toString(16).padStart(8, '0'); };
+/** REM-13: log lines for the public Actions page: counts and hashed ids only, never a name. */
+function reminderLog(due, checked) {
+  return ['checked ' + (checked == null ? '?' : checked) + ' reminders, due ' + due.length].concat(due.map(x => 'due #' + hashId(x.taskId) + ' ' + x.occurrence));
+}
+function fmt12(hhmm) { const [h, m] = hhmm.split(':').map(Number); return (h % 12 || 12) + ':' + pad(m) + ' ' + (h < 12 ? 'AM' : 'PM'); }
+const REM_FREQ = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', once: 'One-time', 'recurring-due': 'When due again' };
+/** Settings → Reminders: each reminder in 12-hour time, unreadable times, the saved zone and a mismatch with this device's. */
+function reminderDiagnostics(db, liveTz) {
+  const sh = sharedOf(db), rows = [];
+  Object.values(db.tasks).forEach(t => {
+    const r = t.reminder; if (!live(t) || t.archived || !r || !r.on) return;
+    const hhmm = normTime(r.time), freq = t.type === 'recurring' ? 'recurring-due' : r.freq;
+    let how = REM_FREQ[freq] || 'Daily';
+    if (freq === 'weekly') how += ', ' + WD[+r.weekday || 0];
+    if (freq === 'monthly') how += r.dayOfMonth === 'last' ? ', last day' : ', day ' + r.dayOfMonth;
+    if (freq === 'once') how += ', ' + (r.date ? fmtDay(r.date, '0000') : 'no date');
+    rows.push({ taskId: t.id, name: t.name, time12: hhmm ? fmt12(hhmm) : String(r.time || ''), how, bad: !hhmm || (freq === 'once' && !isDayKey(r.date)) });
+  });
+  rows.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  const rp = db.settings.remindPlan;
+  return { rows, plan: rp && rp.on ? { time12: normTime(rp.time) ? fmt12(normTime(rp.time)) : String(rp.time || ''), bad: !normTime(rp.time) } : null,
+    tz: sh.tz || '', noTz: !validTz(sh.tz), mismatch: !!(liveTz && sh.tz && liveTz !== sh.tz), device: sh.reminderDevice || '' };
+}
+/** REM-3: reminders go to one device; another device asks first. */
+function reminderMove(db, deviceId, opts, now) {
+  const cur = sharedOf(db).reminderDevice;
+  if (cur === deviceId) return { ok: true, same: true };
+  if (cur && !(opts && opts.confirmed)) return { needsConfirm: true, current: cur };
+  setShared(db, 'reminderDevice', deviceId, now || new Date());
+  return { ok: true };
+}
+/** REM-10: a one-time reminder whose date has passed switches itself off. Returns how many. */
+function reminderOffPast(db, today, now) {
+  let n = 0;
+  Object.values(db.tasks).forEach(t => { const r = t.reminder; if (live(t) && r && r.on && r.freq === 'once' && t.type !== 'recurring' && isDayKey(r.date) && r.date < today) { update(db, 'tasks', t.id, { reminder: Object.assign({}, r, { on: false }) }, now); n++; } });
+  return n;
+}
+
+/** What the safety question shows for one copy: live tasks, history entries (as History counts them), plans, last used. */
+function dataCounts(db) {
+  let last = '';
+  ['tasks', 'entries', 'marks', 'plans'].forEach(c => Object.values(db[c] || {}).forEach(r => { if (r.modifiedAt && r.modifiedAt > last) last = r.modifiedAt; }));
+  const liveEntries = Object.values(db.entries || {}).filter(live).length;
+  return { tasks: Object.values(db.tasks || {}).filter(live).length, entries: liveEntries ? topLevelEntries(db).length : 0, liveEntries, plans: Object.values(db.plans || {}).filter(live).length, lastUsed: last || null };
+}
+const LOSS_ENTRIES = 50, LOSS_SHARE = 0.1;
+/** S2 (SYNC-6): null when merging is safe; otherwise why not. 'empty-remote': nothing stored yet (first device);
+ *  'fresh': this device has no tasks and no entries, so it takes the other copy, epoch included, without asking;
+ *  'epoch': both have data from different imports (never merged, T1); 'loss': the merge would delete a large part of
+ *  the history, every task or every plan. It looks at what the merge would really delete, not at counts (old B3). */
+function syncCheck(local, remote) {
+  const lc = dataCounts(local);
+  if (!remote || remote.empty) return { reason: 'empty-remote', local: lc, remote: null };
+  const rc = dataCounts(remote), rHas = rc.tasks > 0 || rc.liveEntries > 0, lHas = lc.tasks > 0 || lc.liveEntries > 0;
+  if (remote.epoch !== local.epoch) {
+    if (!lHas) return { reason: 'fresh', local: lc, remote: rc };
+    if (!rHas) return { reason: 'empty-remote', local: lc, remote: rc };
+    return { reason: 'epoch', local: lc, remote: rc };
+  }
+  const d = mergePlan(local, remote).deletes;
+  if ((d.entries > LOSS_ENTRIES && d.entries > LOSS_SHARE * lc.liveEntries) || (lc.tasks > 0 && d.tasks >= lc.tasks) || (lc.plans > 0 && d.plans >= lc.plans))
+    return { reason: 'loss', local: lc, remote: rc, deletes: d };
+  return null;
 }
 
 // ---------------------------------------------------------------- persistence (records <-> storage rows)
@@ -243,7 +594,7 @@ function putBackUnsaved(db, rows, all) {
   if (all) { db._needFullSave = true; return; }
   (rows || []).forEach(r => { if (r && r.key) db._unsaved[r.key] = 1; });
 }
-function headerRow(db) { return { key: 'head:db', value: { schema: db.schema, epoch: db.epoch, deviceId: db.deviceId, legacy: db.legacy, meta: db.meta } }; }
+function headerRow(db) { return { key: 'head:db', value: { schema: db.schema, epoch: db.epoch, deviceId: db.deviceId, legacy: db.legacy, shared: sharedOf(db), meta: db.meta } }; }
 function allRows(db) {
   const rows = [headerRow(db), { key: 'settings:settings', value: db.settings }];
   COLLS.forEach(c => Object.values(db[c]).forEach(r => rows.push({ key: c + ':' + r.id, value: r })));
@@ -254,7 +605,7 @@ function fromRows(rows, deviceId) {
   rows.forEach(({ key, value }) => {
     if (!value) return;
     const i = key.indexOf(':'), coll = key.slice(0, i);
-    if (coll === 'head') { Object.assign(db, { schema: value.schema, epoch: value.epoch, deviceId: value.deviceId || db.deviceId, legacy: value.legacy || {}, meta: Object.assign(db.meta, value.meta) }); }
+    if (coll === 'head') { Object.assign(db, { schema: value.schema, epoch: value.epoch, deviceId: value.deviceId || db.deviceId, legacy: value.legacy || {}, shared: value.shared || newShared(), meta: Object.assign(db.meta, value.meta) }); }
     else if (coll === 'settings') db.settings = value;
     else if (db[coll]) db[coll][value.id] = value;
   });
@@ -341,7 +692,8 @@ function addTask(db, fields, now) {
   } else t.order = maxOrder(db, 'order') + 1000;
   t.pinOrder = maxOrder(db, 'pinOrder') + 1000;
   touch(db, 'tasks', t, now);
-  update(db, 'settings', 'settings', { lastCategory: t.category }, now);
+  // M1 (sync N2): "the category I last used" belongs to this device (ui.js keeps it in dbeta.device), so adding a task
+  // no longer rewrites the one synced settings record
   return t;
 }
 function orderAfterGroup(db, members) {
@@ -1203,6 +1555,18 @@ function seedBadges(db, today, now) { // ACH-8 (and C4): what the history alread
   touch(db, 'shows', { id: 'seeded', at: iso(now), deletedAt: null }, now);
 }
 const needsSeed = db => !live(db.shows.seeded);
+/** S6: after a merge brought in the other device's entries, what they earned is marked seen without popups (it was
+ *  celebrated there). Writes only what actually changes, so two devices never trade the same records back and forth. */
+function quietSeen(db, today, now) {
+  newBadges(db, today, now);
+  const L = levelOf(lifetimePoints(db)).level, r = db.shows.lvl; if (!r || !live(r) || r.level < L) touch(db, 'shows', { id: 'lvl', level: L, deletedAt: null }, now);
+  const dk = 'daily:' + today, d = db.shows[dk], keys = dailyAchievements(db, today).filter(a => a.earned).map(a => a.key);
+  const have = d && live(d) ? d.keys || [] : [], add = keys.filter(k => have.indexOf(k) < 0);
+  if (add.length) touch(db, 'shows', { id: dk, day: today, keys: have.concat(add), deletedAt: null }, now);
+  const h = highScores(db, today), hs = db.shows['hs:shown'], labels = HS_LABELS.filter(([k]) => h[k] && h.today.points > h[k].points).map(x => x[0]);
+  const hv = hs && live(hs) && hs.day === today ? hs.labels || [] : [], hadd = labels.filter(l => hv.indexOf(l) < 0);
+  if (hadd.length) touch(db, 'shows', { id: 'hs:shown', day: today, labels: hv.concat(hadd), deletedAt: null }, now);
+}
 function afterChange(db, today, now) { // A5: one check after each change, no timers (old S6); toasts and popups for the screen to show
   const out = { toasts: [], popups: [] };
   seedDec2Badges(db, today, now); // normally done on load (prepareDb); a no-op once seeded
@@ -2173,7 +2537,10 @@ function previewImport(text, opts) {
 
 // ---------------------------------------------------------------- export (sync-prep K2, E1, E2; EXP-1..4, Q5-Q9)
 /** Q5: a full backup she can import again. Only the records: no device settings (the theme) and nothing secret. */
-function backupFile(db) { return { app: 'done-beta', version: VERSION, exportedAt: iso(new Date()), rows: allRows(db) }; }
+function backupFile(db) { // R4: push subscriptions never leave the device in a file
+  const rows = allRows(db).map(r => (r.key !== 'head:db' ? r : { key: r.key, value: Object.assign({}, r.value, { shared: Object.assign({}, r.value.shared, { pushSubs: {} }) }) }));
+  return { app: 'done-beta', version: VERSION, exportedAt: iso(new Date()), rows };
+}
 function previewBackupFile(f, opts) {
   let db;
   try { db = fromRows(f.rows, opts && opts.deviceId); } catch (e) { return { ok: false, error: "❌ This file can't be read" }; }
@@ -2271,8 +2638,8 @@ function habitTracker(db, listId, from, to) {
 }
 
 const api = {
-  VERSION, APP_NAME, STORAGE, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
-  esc, rid, iso, clone,
+  VERSION, APP_NAME, STORAGE, COLLS, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
+  esc, rid, iso, clone, looksLikeKey, redact, sortedJson, mergeRec, mergePlan, mergeRecords, dataCounts, syncCheck, sharedOf, setShared, mergeShared, validTz, tzDay, tzMoment, normTime, remindersDue, reminderLog, reminderDiagnostics, reminderMove, reminderOffPast, hashId, shardPath, shardFiles, fromShards, adoptRemote, startEpoch,
   dayKey, parseDay, addDays, daysBetween, weekday, weekStart, monthLead, weekLetters, periodStart, periodEnd, daysInMonth, dayFor, nextResetMoment, fromFakeZ, restoreViewDay,
   fmtDay, fmtMonthDay, pickerLabel, relDay, fmtMinutes, fmtSecs, pcts100, MONTH_LONG,
   newDb, live, touch, update, transact, undo, softDelete, restore, recentlyDeleted, purgeOld,
@@ -2288,7 +2655,7 @@ const api = {
   backupFile, EXPORT_COLS, exportRows, toCsv, REPORT_PARTS, reportModel, HABIT_STATES, habitBox, habitTracker,
   THEMES, CAT_COLORS_BY_THEME, THEME_LABELS, seasonalTheme, resolveTheme, themeVars,
   awayOn, activeAway, nextAway, startAway, changeAway, endAway, cancelAway, awayCounts, welcomeDue, markWelcomed, taskStreak,
-  DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, seedDec2Badges, timerEarnsWhenDone, timerAsksDone, autoTodayOf, autoTodayDefault, BADGES_DEC2, needsSeed, afterChange, softDelete,
+  DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, seedDec2Badges, quietSeen, timerEarnsWhenDone, timerAsksDone, autoTodayOf, autoTodayDefault, BADGES_DEC2, needsSeed, afterChange, softDelete,
   entrySeconds, fmtDuration, childrenOf, historyDay, historyMonth, completeStreak, deleteEntry, restoreEntry,
   recurInfo, stepCycleStart, stepsState, toggleStep, addStep, renameStep, removeStep, moveStep,
   BACKUPS_KEPT, backupOf, backupBefore, backupDue, pruneBackups, backupToDropForSpace, restoreBackup,

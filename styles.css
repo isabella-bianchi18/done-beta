@@ -610,3 +610,24 @@ input.vh, .vh { position: absolute !important; left: 0; top: 0; width: 1px !impo
 /* Isabella (Dec 2): a timer's points boxes are typed only; the same soft pill, the same height, no − / + */
 .tstep.tonly { grid-template-columns: minmax(0, 1fr); } .tstep.tonly input { min-height: 40px; }
 .tstep.need { border-color: var(--danger, #dc2626); box-shadow: 0 0 0 2px rgba(220, 38, 38, .15); } /* Timer points 3: the box Start needs */
+
+/* ---- Sync (SYNC-PLAN-0.1.9 S5; SYNC-PREP Q2, P15): the quiet pill sits ON the tab bar's top edge, drawn over it, so no tab ever moves */
+.spill { position: absolute; top: -10px; right: max(12px, calc(50% - 228px)); display: inline-block; font-size: 10.5px; line-height: 16px; padding: 1px 8px; border-radius: 9px; background: var(--card); border: 1px solid var(--border); color: var(--dim); font-weight: 600; cursor: pointer; white-space: nowrap; z-index: 1; }
+.spill[hidden] { display: none; }
+.spill.warn { color: #92400e; background: #fff7e6; border-color: #fcd34d; }
+.spill.err { color: #991b1b; background: #fde2e2; border-color: #fca5a5; }
+nav button.mdot i { position: relative; }
+nav button.mdot i::after { content: ''; position: absolute; top: 0; right: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.systat { margin-top: 6px; font-size: .88rem; }
+.systat.warn { color: var(--banner-text); } .systat.err { color: var(--danger); font-weight: 600; }
+.syrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: .88rem; }
+.keyshow { font-family: ui-monospace, Consolas, monospace; letter-spacing: .05em; }
+.steps { padding-left: 20px; margin: 6px 0 4px; font-size: .85rem; } .steps li { margin-bottom: 6px; }
+.steps a { color: var(--accent-dark); font-weight: 600; }
+.sycmp { display: flex; gap: 8px; margin-top: 10px; } .sycmp > div { flex: 1 1 0; min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: .82rem; line-height: 1.45; }
+.sycmp b { display: block; margin-bottom: 2px; }
+.sylog { margin-top: 8px; font-size: .75rem; color: var(--dim); } .sylog div { display: flex; justify-content: space-between; gap: 8px; }
+/* ---- Reminders (R2; REM-12) */
+.rmbad { color: var(--danger); }
+.rmline { cursor: pointer; }
+#rm_key { flex: 1 1 auto; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 16px; }

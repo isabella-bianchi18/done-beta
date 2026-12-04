@@ -17,6 +17,15 @@ function storedDevice() { try { return JSON.parse(localStorage.getItem(C.STORAGE
 // review B1: the running timer in storage is only ever written by timerSave, so a window holding an old copy
 // (another window started or stopped it) never overwrites it when it saves its other settings.
 function saveDevice() { try { localStorage.setItem(C.STORAGE.lsDevice, JSON.stringify(Object.assign({}, S.device, { timer: storedDevice().timer || null }))); } catch (e) { /* tiny; ignore */ } }
+// ---------------------------------------------------------------- the sync key (K1): the only code that touches dbeta.secret.
+// It is never put in S.db, S.device, the page, a backup, an export or a log; the network layer asks for it through secretGet.
+function secretGet() { try { const v = JSON.parse(localStorage.getItem(C.STORAGE.lsSecret) || 'null'); return v && typeof v.key === 'string' ? v.key : ''; } catch (e) { return ''; } }
+function secretSet(key) { try { localStorage.setItem(C.STORAGE.lsSecret, JSON.stringify({ key: String(key) })); return true; } catch (e) { return false; } }
+function secretForget() { try { localStorage.removeItem(C.STORAGE.lsSecret); } catch (e) { /* nothing stored */ } }
+// M1 (N2): the last category used is this device's; the old synced value is read once, until this device picks one
+const lastCat = () => S.device.lastCategory || (S.db && S.db.settings.lastCategory) || 'growth';
+const KEY_REFUSED = 'That looks like a sync key. It wasn\'t saved.'; // T3
+const failMsg = e => (e && e.code === 'looks-like-key' ? KEY_REFUSED : 'Something went wrong, nothing was changed');
 
 const S = {
   db: null, device: loadDevice(), tab: 'plan', pcat: 'all', ptab: 'today', more: 'menu', // PLAN-1: the app opens on Plan
@@ -120,9 +129,15 @@ async function maybeBackup() { // BAK-1: once a day, at the first open after the
   }
 }
 
-function save() { if (S.db._needFullSave) return saveAll(); Store.write([C.headerRow(S.db)].concat(C.takeUnsaved(S.db))); }
+function save() {
+  if (SY && Object.keys(S.db.meta.dirty).length) syncKick('change'); // first, so a second tab's "changed" goes out once this write is stored
+  if (S.db._needFullSave) return saveAll(); Store.write([C.headerRow(S.db)].concat(C.takeUnsaved(S.db)));
+}
 function saveAll() { S.db._needFullSave = false; C.takeUnsaved(S.db); Store.write(C.allRows(S.db), true); }
-function saveOk() { if (S.saveError) { S.saveError = ''; renderBanners(); } }
+function saveOk() {
+  if (S.saveError) { S.saveError = ''; renderBanners(); }
+  if (S.syncTellPending) { S.syncTellPending = false; syncPost({ t: S.syncHolder ? 'reload' : 'changed' }); } // N8: the syncing tab sends it; the others show it
+}
 function saveFailed(err) {
   const full = err && (err.name === 'QuotaExceededError' || /quota/i.test(String(err.message || err)));
   S.saveError = full
@@ -134,7 +149,7 @@ function saveFailed(err) {
 // ---------------------------------------------------------------- actions with undo
 function act(label, fn, toastMsg, opts) {
   let out;
-  try { out = C.transact(S.db, label, fn); } catch (e) { toast('Something went wrong, nothing was changed'); console.error(e); render(); return null; }
+  try { out = C.transact(S.db, label, fn); } catch (e) { toast(failMsg(e)); if (!e || e.code !== 'looks-like-key') console.error(e); render(); return null; }
   save(); render();
   if (toastMsg) toast(typeof toastMsg === 'function' ? toastMsg(out.result) : toastMsg, Object.assign({ undo: () => doUndo(out.tx) }, opts || {}));
   checkAchievements(); // A5: once per change
@@ -257,6 +272,356 @@ function celebrate(o) { // THM-4: the theme's confetti and sound (the same with 
   playThemeSound(name); confetti(name, o && o.small);
 }
 
+// ---------------------------------------------------------------- sync (SYNC-PLAN-0.1.9 S5-S7; SYNC-1..8, SYNC-PREP 1.2)
+// The client in sync.js does the network; this draws Settings → Sync, the quiet pill on the tab bar (Q2), the one-time
+// problem toast, the More-tab dot and the safety question, and keeps the key in dbeta.secret only (K1).
+const SYNC_REPO_DEFAULT = 'isabella-bianchi18/done-beta-data';
+let SY = null; // the sync client while a key is saved here
+const syncSetUp = () => !!(secretGet() && S.device.syncRepo);
+function syncLoadState() { try { return JSON.parse(localStorage.getItem(C.STORAGE.lsSyncState) || 'null'); } catch (e) { return null; } }
+function syncSaveState(st) { try { localStorage.setItem(C.STORAGE.lsSyncState, JSON.stringify(st)); } catch (e) { /* small; the next sync reads again */ } }
+function deviceGuess() { const u = navigator.userAgent || ''; return /iPhone|Android.+Mobile/.test(u) ? 'Phone' : /iPad|Android/.test(u) ? 'Tablet' : 'Laptop'; } // Q10
+function myDeviceName() { return (S.db && C.sharedOf(S.db).devices[S.device.deviceId]) || deviceGuess(); }
+function syncStart() {
+  if (!syncSetUp() || !window.DoneSync) { SY = null; renderSyncBits(); return null; }
+  SY = DoneSync.makeSync({
+    fetch: (u, i) => window.fetch(u, i), getKey: secretGet, repo: S.device.syncRepo, core: C, getDb: () => S.db,
+    deviceName: myDeviceName, loadState: syncLoadState, saveState: syncSaveState,
+    hooks: { merged: onSyncMerged, question: openSyncQuestion, replace: syncReplace, changed: () => save(), status: onSyncStatus }
+  });
+  renderSyncBits();
+  return SY;
+}
+function onSyncMerged(res) {
+  if (res.entriesFromRemote && C.quietSeen) C.quietSeen(S.db, today(), new Date()); // S6: what the other device earned was celebrated there
+  S.syncTellPending = true; save(); // N8: the other tabs reload once it is stored
+  if (S.booted && !G && !PG && !inlineLog && $('sheet').style.display !== 'block') render(); else if (S.booted) renderHeader(); // never under her finger or an open form
+}
+async function syncReplace(remote, why) { // "Use the other copy", a fresh device, epoch adoption: a "Before sync" backup first (S6)
+  await backupBeforeReplace('sync');
+  S.db = C.adoptRemote(remote, S.device.deviceId);
+  if (!C.sharedOf(S.db).devices[S.device.deviceId]) C.setShared(S.db, 'devices', deviceGuess(), new Date(), S.device.deviceId);
+  prepareDb(); S.syncTellPending = true; saveAll(); S.viewDay = today(); if (S.booted) { closeSheet(); render(); }
+  toast(why === 'fresh' ? '☁️ Your data is here now, from your other device' : '☁️ This device now matches the other copy');
+}
+const SYNC_TEXT = { // Settings → Sync status line (SYNC-PREP 1.1)
+  ok: '✅ Synced', idle: '⏳ Syncing…', conflict: '⏳ Syncing…', offline: '📴 Not synced: offline', key: '⚠️ Sync key not accepted',
+  repo: '⚠️ Can\'t reach the storage: check its name, and that the key can reach it', rate: '⏳ Waiting to sync: GitHub asked to slow down',
+  server: '⚠️ Not synced: GitHub had a problem. Trying again soon.', question: '⚠️ Waiting for your answer: the two copies are different'
+};
+const syncLevel = k => (k === 'key' || k === 'repo' ? 'err' : k === 'offline' || k === 'rate' || k === 'server' || k === 'question' ? 'warn' : '');
+function syncAgo() {
+  if (!S.syncOkAt) return '';
+  const m = Math.floor((Date.now() - S.syncOkAt) / 60000);
+  return m < 1 ? ' just now' : m < 60 ? ' ' + m + ' min ago' : ' at ' + new Date(S.syncOkAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+function syncStatusText() {
+  if (!syncSetUp()) return 'Not set up. Your data is only on this device.';
+  const k = SY ? SY.status.kind : 'idle';
+  return k === 'ok' ? '✅ Synced' + syncAgo() : SYNC_TEXT[k] || SYNC_TEXT.idle;
+}
+function renderSyncBits() { // the pill (Q2, P15), the More-tab dot and the status line in Settings
+  const nav = $('nav'); if (!nav) return;
+  let pill = $('spill');
+  if (!pill) { pill = document.createElement('span'); pill.id = 'spill'; pill.className = 'spill'; pill.setAttribute('role', 'button'); pill.tabIndex = 0; pill.setAttribute('aria-label', 'Sync status, opens Settings'); nav.appendChild(pill); }
+  const on = syncSetUp(), k = SY ? SY.status.kind : 'idle', lv = syncLevel(k);
+  pill.hidden = !on; pill.className = 'spill' + (lv ? ' ' + lv : '');
+  pill.textContent = lv === 'err' ? '⚠ Sync stopped' : lv === 'warn' ? '⚠ Not synced' : k === 'ok' ? '✓ Synced' : '⏳ Syncing';
+  const more = nav.querySelector('[data-tab="more"]'); if (more) more.classList.toggle('mdot', on && (lv === 'err' || k === 'question'));
+  const line = $('sy_status'); if (line) { line.textContent = syncStatusText(); line.className = 'systat' + (lv ? ' ' + lv : ''); }
+}
+function onSyncStatus(st) {
+  if (st.kind === 'ok') S.syncOkAt = Date.now();
+  const lv = syncLevel(st.kind), was = S.syncProblem || '';
+  S.syncProblem = lv === 'err' || st.kind === 'question' ? st.kind : '';
+  if (S.syncProblem && S.syncProblem !== was && st.kind !== 'question') // a one-time toast when a problem she must fix starts (Q2)
+    toast(st.kind === 'key' ? '⚠️ Not synced: your sync key wasn\'t accepted' : '⚠️ Not synced: the storage can\'t be reached', { action: { label: 'Fix', fn: openSyncSettings } });
+  renderSyncBits();
+}
+function openSyncSettings() { S.tab = 'more'; S.more = 'settings'; render(); const c = $('sy_card'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'start' }); if (SY && SY.pending) openSyncQuestion(SY.pending); }
+function syncCard() {
+  const on = syncSetUp(), key = on ? secretGet() : '', last4 = key ? key.slice(-4) : '';
+  let h = '<div class="fcard" id="sy_card"><b>☁️ Sync</b><div id="sy_status" class="systat">' + esc(syncStatusText()) + '</div>';
+  if (!on) return h + '<div class="hint">Keep your phone and laptop in step, through a private storage place on GitHub that only your key can open.</div><div class="btns"><button class="pri" data-sy="setup">Set up sync</button></div></div>';
+  const exp = S.device.syncExpires ? Date.parse(String(S.device.syncExpires).replace(' UTC', 'Z').replace(' ', 'T')) : NaN;
+  h += '<label>Sync key</label><div class="syrow"><span class="keyshow">•••• ' + esc(last4) + '</span><button class="opt" data-sy="change">Change</button></div>' + // Q4: never shown in full again
+    (exp && exp - Date.now() < 7 * 86400000 ? '<div class="banner">🔑 Your sync key ' + (exp < Date.now() ? 'has expired' : 'expires ' + esc(new Date(exp).toLocaleDateString([], { month: 'short', day: 'numeric' }))) + '. Make a new one on GitHub, then tap Change.</div>' : '') +
+    '<div class="hint">Storage: ' + esc(S.device.syncRepo) + '</div>' +
+    '<div class="syrow"><span>This device: <b>' + esc(myDeviceName()) + '</b></span><button class="opt" data-sy="rename">Rename</button></div>' +
+    syncLogHtml() +
+    '<div class="btns"><button class="pri" data-sy="now">Sync now</button><button class="sec" data-sy="forget">Forget key on this device</button></div></div>';
+  return h;
+}
+// ---------------------------------------------------------------- reminders (R2, R4; REM-3, 11, 12, 14, SET-5)
+const liveTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } };
+const deviceName = id => C.sharedOf(S.db).devices[id] || (id === S.device.deviceId ? myDeviceName() : 'another device');
+function reminderProblems() { // REM-12: what stops reminders working, in her words; empty when all is well
+  const d = C.reminderDiagnostics(S.db, liveTz()), sh = C.sharedOf(S.db), any = d.rows.length || d.plan, out = [];
+  if (!any) return out;
+  const bad = d.rows.filter(r => r.bad);
+  if (bad.length) out.push(bad.length === 1 ? '"' + bad[0].name + '" has a reminder time that can\'t be read' : bad.length + ' reminders have a time that can\'t be read');
+  if (d.plan && d.plan.bad) out.push('the finish-plan reminder has a time that can\'t be read');
+  if (sh.reminderDevice && d.noTz) out.push('the reminder device\'s time zone isn\'t saved yet: open the app on ' + deviceName(sh.reminderDevice));
+  if (sh.reminderDevice === S.device.deviceId && S.pushProblem) out.push(S.pushProblem);
+  return out;
+}
+function remindersCard() {
+  const sh = C.sharedOf(S.db), d = C.reminderDiagnostics(S.db, liveTz()), me = S.device.deviceId, here = sh.reminderDevice === me;
+  const rp = S.db.settings.remindPlan || { on: false, time: '20:00' }, [ph, pm] = (C.normTime(rp.time) || '20:00').split(':'), p24 = +ph;
+  let h = '<div class="fcard" id="rm_card"><b>🔔 Reminders</b>';
+  const probs = reminderProblems();
+  if (probs.length) h += '<div class="banner err">⚠️ ' + probs.map(esc).join('<br>⚠️ ') + '</div>';
+  h += '<div class="hint">Reminders are set up on this device. They\'ll start arriving once the sender is switched on.</div>' +
+    '<div class="syrow"><span>Reminders go to: <b>' + esc(sh.reminderDevice ? deviceName(sh.reminderDevice) + (here ? ' (this device)' : '') : 'not chosen yet') + '</b></span>' +
+    (here ? '' : '<button class="opt" data-rm="here">' + (sh.reminderDevice ? 'Send them here instead' : 'Send them here') + '</button>') + '</div>' +
+    (here ? pushHtml() : '') +
+    '<label class="chk"><input type="checkbox" id="rm_plan"' + (rp.on ? ' checked' : '') + '> Remind me to finish today\'s plan</label>' + // REM-14, Q11: off, 8:00 PM suggested
+    (rp.on ? '<div class="inl"><select id="rm_ph">' + [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(x => '<option' + (x === (p24 % 12 || 12) ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
+      '<select id="rm_pm">' + ['00', '15', '30', '45'].map(x => '<option' + (x === pm ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
+      '<select id="rm_pap"><option' + (p24 < 12 ? ' selected' : '') + '>AM</option><option' + (p24 >= 12 ? ' selected' : '') + '>PM</option></select></div><div class="hint">Only if What\'s on today isn\'t done yet. Quiet on Away days.</div>' : '') +
+    '<details class="sylog"><summary>Reminder diagnostics (' + d.rows.length + ')</summary>' +
+      (d.rows.length ? d.rows.map(r => '<div class="' + (r.bad ? 'rmbad' : '') + '"><span>' + esc(r.name) + '</span><span>' + esc(r.time12) + ' · ' + esc(r.how) + (r.bad ? ' ⚠️' : '') + '</span></div>').join('') : '<div><span>No task has a reminder yet. Set one in a task\'s Advanced tab.</span></div>') +
+      '<div><span>Time zone</span><span>' + esc(d.tz || 'not saved yet') + '</span></div>' +
+      (d.tz && d.tz !== liveTz() ? '<div class="rmbad"><span>' + (here ? 'This device is in ' + esc(liveTz()) + ' now; it will be saved next time the app opens.' : 'Reminders use ' + esc(deviceName(sh.reminderDevice)) + '\'s time zone.') + '</span></div>' : '') +
+    '</details>' +
+    '<label for="rm_key">Reminder key (public)</label><div class="syrow"><input id="rm_key" autocapitalize="off" spellcheck="false" placeholder="Paste the public key" value="' + esc(sh.vapidPublic || '') + '"><button class="opt" data-rm="key">Save</button></div>' + // N11: the private key never enters the app
+    '<div class="hint">From the reminder key page. Only the public half goes here; it syncs to your other device.</div></div>';
+  return h;
+}
+// R3: the service worker (offline start, reminders). Only on https (and this computer's own test address): a copy opened from a file has none.
+const secureHost = () => location.protocol === 'https:' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+function swRegister() {
+  if (!('serviceWorker' in navigator) || !secureHost()) return Promise.resolve(null);
+  return navigator.serviceWorker.register('sw.js', { scope: './' }).then(r => { S.swReg = r; return r; }).catch(() => null);
+}
+// R4 (REM-3, REM-12, N16): reminders on this device. Permission is asked only from a tap; the subscription is saved to the
+// synced values for the sender (never in a backup, export or report). "Send a test notification" needs no server.
+const pushReady = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && secureHost();
+function b64urlBytes(s) { const b = atob(String(s).replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+function pushHtml() {
+  const sh = C.sharedOf(S.db), mine = sh.pushSubs[S.device.deviceId];
+  if (!pushReady()) return '<div class="hint">To get reminders here, open Done! from its GitHub Pages address' + (/iPhone|iPad/.test(navigator.userAgent) ? ' in the app on your Home Screen (iPhone needs the installed app)' : '') + '.</div>';
+  if (!sh.vapidPublic) return '<div class="hint">Add the reminder key below first, then Enable reminders appears here.</div>';
+  if (mine && !S.pushProblem) return '<div class="syrow"><span>✅ Reminders are on for this device</span><button class="opt" data-rm="pushoff">Turn off</button></div><div class="btns"><button class="sec" data-rm="test">Send a test notification</button></div>';
+  return '<div class="btns"><button class="pri" data-rm="enable">🔔 Enable reminders</button></div>' + (S.pushMsg ? '<div class="banner err">' + esc(S.pushMsg) + '</div>' : '');
+}
+async function pushAction(k) {
+  const reg = S.swReg || (navigator.serviceWorker && await navigator.serviceWorker.ready.catch(() => null));
+  if (k === 'test') {
+    if (!reg) return toast('⚠️ Reminders aren\'t ready on this device yet');
+    try { await reg.showNotification('Done!', { body: 'This is a test reminder. Real ones start once the sender is switched on.', tag: 'test', renotify: true, icon: 'icon-192.png' }); toast('🔔 Test notification sent'); }
+    catch (e) { toast('⚠️ The test notification couldn\'t be shown (' + (e && e.name || 'error') + ')'); }
+    return;
+  }
+  if (k === 'pushoff') {
+    try { const s = reg && await reg.pushManager.getSubscription(); if (s) await s.unsubscribe(); } catch (e) { /* gone already */ }
+    C.setShared(S.db, 'pushSubs', null, new Date(), S.device.deviceId); save(); render(); return toast('🔕 Reminders turned off on this device');
+  }
+  if (k !== 'enable') return;
+  S.pushMsg = '';
+  let perm = Notification.permission;
+  if (perm !== 'granted') perm = await Notification.requestPermission(); // asked from her tap (N16)
+  if (perm !== 'granted') { S.pushMsg = 'Notifications are blocked for Done!. Allow them in this device\'s settings, then try again.'; return render(); }
+  try {
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(C.sharedOf(S.db).vapidPublic) });
+    C.setShared(S.db, 'pushSubs', JSON.parse(JSON.stringify(sub)), new Date(), S.device.deviceId);
+    S.pushProblem = ''; save(); render(); toast('🔔 Reminders are on for this device');
+  } catch (e) { S.pushMsg = 'Reminders couldn\'t be turned on (' + (e && e.name || 'error') + '). Check the reminder key.'; render(); }
+}
+async function pushCheck() { // REM-12: on the reminder device, a subscription that expired or changed is noticed when the app opens
+  const sh = C.sharedOf(S.db), me = S.device.deviceId, saved = sh.pushSubs[me];
+  if (!saved || sh.reminderDevice !== me || !pushReady()) return;
+  try {
+    const reg = S.swReg || await navigator.serviceWorker.ready, cur = await reg.pushManager.getSubscription();
+    if (!cur || Notification.permission !== 'granted') { S.pushProblem = 'Reminders stopped: this device\'s subscription expired. Tap to turn them back on.'; render(); return; }
+    const j = JSON.parse(JSON.stringify(cur)); if (j.endpoint !== saved.endpoint) { C.setShared(S.db, 'pushSubs', j, new Date(), me); save(); }
+  } catch (e) { /* checked again next open */ }
+}
+function remindersHere(confirmed) { // REM-3: never moves without asking
+  const r = C.reminderMove(S.db, S.device.deviceId, { confirmed }, new Date());
+  if (r.needsConfirm) {
+    openSheet('<h3>🔔 Send reminders here?</h3><p class="tsum">Reminders go to ' + esc(deviceName(r.current)) + ' now. Send them to this device (' + esc(myDeviceName()) + ') instead? ' + esc(deviceName(r.current)) + ' stops getting them.</p>' +
+      '<div class="btns"><button class="sec" data-rmc="keep">Keep them on ' + esc(deviceName(r.current)) + '</button><button class="pri" data-rmc="move">Send them here</button></div>');
+    $('sheet').onclick = e => { const b = e.target.closest('[data-rmc]'); if (!b) return; closeSheet(); if (b.dataset.rmc === 'move') remindersHere(true); };
+    return;
+  }
+  if (liveTz()) C.setShared(S.db, 'tz', liveTz(), new Date()); // REM-11
+  save(); render(); toast('🔔 Reminders go to ' + myDeviceName() + ' now');
+}
+function saveReminderTz() { // REM-11: the reminder device saves its time zone each time the app opens
+  const sh = C.sharedOf(S.db), z = liveTz();
+  if (sh.reminderDevice === S.device.deviceId && z && sh.tz !== z && C.validTz(z)) { C.setShared(S.db, 'tz', z, new Date()); save(); }
+}
+function syncLogHtml() { // S7 (Isabella, Q4): the last 10 syncs on this device, counts only, never a name
+  const log = SY ? SY.log : [];
+  if (!log.length) return '';
+  const tm = a => new Date(a).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const word = { ok: '✓', offline: 'offline', key: 'key refused', repo: 'storage not found', rate: 'waiting', server: 'GitHub problem', conflict: 'retrying' };
+  const ok = log.find(e => e.kind === 'ok');
+  return '<details class="sylog"><summary>' + (ok ? 'Last sync ' + esc(tm(ok.at)) + ' · sent ' + ok.sent + ' · received ' + ok.received : 'Recent syncs') + '</summary>' +
+    log.map(e => '<div><span>' + esc(tm(e.at)) + '</span><span>' + esc(word[e.kind] || e.kind) + (e.kind === 'ok' ? ' · sent ' + e.sent + ' · received ' + e.received : '') + '</span></div>').join('') + '</details>';
+}
+function openSyncSetup(change) { // SYNC-PREP 1.2, Q1: three steps; the second device only needs step 3
+  const repo = S.device.syncRepo || SYNC_REPO_DEFAULT;
+  openSheet('<h3>☁️ ' + (change ? 'Change the sync key' : 'Set up sync') + '</h3>' +
+    (change ? '' : '<ol class="steps"><li>Make a private storage place for your data on GitHub (one time only). <a href="https://github.com/new" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a></li>' +
+      '<li>Make a sync key that can only reach it: a fine-grained key for that one storage, with Contents: Read and write. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a></li>' +
+      '<li>Paste the key here. On your other device, you only do this step.</li></ol>') +
+    '<label for="sy_key">Sync key</label><input id="sy_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key">' +
+    '<div class="hint">Saved only on this device. Never in backups or exports.</div>' +
+    '<label for="sy_repo">Storage</label><input id="sy_repo" autocapitalize="off" spellcheck="false" value="' + esc(repo) + '">' +
+    '<div id="sy_msg"></div><div class="btns"><button class="sec" data-syc="cancel">Cancel</button><button class="pri" data-syc="go">Connect</button></div>');
+  $('sheet').onclick = e => { const b = e.target.closest('[data-syc]'); if (!b) return; if (b.dataset.syc === 'cancel') return closeSheet(); syncConnect(); };
+}
+const CONNECT_FAIL = {
+  key: '⚠️ That key didn\'t work: it may have expired or have the wrong access.', repo: '⚠️ Couldn\'t find that storage. Check its name, and that the key can reach it.',
+  public: '⚠️ That storage is public: anyone could read it. Make it private on GitHub first.', readonly: '⚠️ That key can only read. Give it Contents: Read and write.',
+  offline: '📴 You\'re offline. Try again when you\'re connected.', rate: '⚠️ GitHub asked to slow down. Try again in a minute.', server: '⚠️ GitHub didn\'t answer properly. Try again in a minute.', conflict: '⚠️ GitHub didn\'t answer properly. Try again in a minute.'
+};
+async function syncConnect() {
+  const box = $('sy_msg'), btn = document.querySelector('[data-syc="go"]');
+  const key = ($('sy_key').value || '').trim(), repo = ($('sy_repo').value || '').trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
+  const say = (m, err) => { box.innerHTML = '<div class="banner' + (err ? ' err' : '') + '">' + esc(C.redact(m, key)) + '</div>'; };
+  if (!key) return say('Paste your key first.', true);
+  if (!C.looksLikeKey(key)) return say('That doesn\'t look like a GitHub key. It starts with github_pat_.', true);
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) return say('Type the storage as your-name/storage-name.', true);
+  say('⏳ Checking the key…'); if (btn) btn.disabled = true;
+  const probe = DoneSync.makeSync({ fetch: (u, i) => window.fetch(u, i), getKey: () => key, repo, core: C, getDb: () => S.db });
+  const r = await probe.connect(key);
+  if (btn) btn.disabled = false;
+  if (!r.ok) return say(CONNECT_FAIL[r.reason] || CONNECT_FAIL.server, true);
+  const changedRepo = S.device.syncRepo && S.device.syncRepo !== repo;
+  if (!secretSet(key)) return say('⚠️ This browser wouldn\'t store the key.', true);
+  if (changedRepo) syncSaveState(null);
+  S.device.syncRepo = repo; S.device.syncExpires = r.expires || ''; saveDevice();
+  if (!C.sharedOf(S.db).devices[S.device.deviceId]) { C.setShared(S.db, 'devices', deviceGuess(), new Date(), S.device.deviceId); save(); }
+  $('sy_key').value = '';
+  closeSheet(); toast('✅ Connected');
+  syncStart(); if (S.tab === 'more' && S.more === 'settings') render();
+  if (S.syncHolder === undefined) await syncLock();
+  syncKick('now'); syncLoop();
+}
+function openSyncForget() {
+  openSheet('<h3>Forget the sync key?</h3><p class="tsum">This device stops syncing. Your data stays here, and your other device keeps its copy.</p><div class="btns"><button class="sec" data-syf="cancel">Cancel</button><button class="pri" data-syf="go">Forget</button></div>');
+  $('sheet').onclick = e => {
+    const b = e.target.closest('[data-syf]'); if (!b) return; closeSheet(); if (b.dataset.syf !== 'go') return;
+    secretForget(); if (SY) SY.forget(); SY = null; clearTimeout(S.syncT); syncSaveState(null); S.syncProblem = ''; renderSyncBits(); render(); toast('🔑 Sync key forgotten on this device');
+  };
+}
+function openSyncRename() {
+  openSheet('<h3>Name this device</h3><input id="sy_dn" maxlength="30" value="' + esc(myDeviceName()) + '"><div class="hint">Shown on your other device, and used for "Reminders go to".</div><div class="btns"><button class="sec" data-syn="cancel">Cancel</button><button class="pri" data-syn="go">Save</button></div>');
+  $('sheet').onclick = e => {
+    const b = e.target.closest('[data-syn]'); if (!b) return;
+    const n = ($('sy_dn').value || '').trim().slice(0, 30); closeSheet(); if (b.dataset.syn !== 'go' || !n || n === myDeviceName()) return;
+    if (C.looksLikeKey(n)) return toast(KEY_REFUSED);
+    C.setShared(S.db, 'devices', n, new Date(), S.device.deviceId); save(); render(); syncKick('change');
+  };
+}
+function openSyncQuestion(q) { // SYNC-6: nothing changes on either side until she answers; closing it keeps everything waiting
+  if (!q) return;
+  const lc = q.local || {}, rc = q.remote || {}, num = n => (n || 0).toLocaleString();
+  const used = c => (c.lastUsed ? C.relDay(C.dayFor(new Date(c.lastUsed), 0), C.dayFor(new Date(), 0)) : 'never');
+  const box = (t, c) => '<div><b>' + t + '</b>' + plural(c.tasks || 0, 'task') + '<br>' + num(c.entries) + ((c.entries || 0) === 1 ? ' entry' : ' entries') + '<br>last change ' + esc(used(c)) + '</div>';
+  if (q.reason === 'empty-remote') {
+    openSheet('<h3>☁️ Your storage is empty</h3><p class="tsum">Upload this device\'s data? (' + plural(lc.tasks || 0, 'task') + ', ' + num(lc.entries) + ((lc.entries || 0) === 1 ? ' entry' : ' entries') + ')</p>' +
+      '<div class="btns"><button class="sec" data-syq="later">Not now</button><button class="pri" data-syq="upload">Upload</button></div>');
+  } else {
+    const mineNewer = (lc.lastUsed || '') >= (rc.lastUsed || ''); // Q1 (Isabella): keep the copy used most recently
+    openSheet('<h3>' + (q.reason === 'loss' ? '⚠️ The other copy looks incomplete' : '⚠️ These two copies are different') + '</h3>' +
+      '<p class="tsum">' + (q.reason === 'loss' ? 'Syncing would remove a large part of your data here. That usually means an old copy was opened somewhere.' : 'This device and the other copy started from different imports, so they can\'t be combined. Choose the one to keep.') +
+      ' Nothing has been changed on either side yet. If this device is replaced, a "Before sync" backup is kept here first.</p>' +
+      '<div class="sycmp">' + box('📱 This device', lc) + box('☁️ Other copy', rc) + '</div>' +
+      '<div class="hint">' + (mineNewer ? 'This device was used most recently.' : 'The other copy was used most recently.') + '</div>' +
+      '<div class="btns"><button class="' + (mineNewer ? 'pri' : 'sec') + '" data-syq="mine">Keep this device\'s data</button><button class="' + (mineNewer ? 'sec' : 'pri') + '" data-syq="other">Use the other copy' + (q.reason === 'loss' ? ' anyway' : '') + '</button></div>');
+  }
+  $('sheet').onclick = e => {
+    const b = e.target.closest('[data-syq]'); if (!b || !SY) return;
+    const c = b.dataset.syq; closeSheet();
+    if (c === 'later') return;
+    SY.resolve(c).then(() => { render(); if (c !== 'other') toast('☁️ Synced: this device\'s data is now the shared copy'); });
+  };
+}
+// S6 (Q3, N8): a check every 3 s while the app is on screen, a push about 2 s after a change (then at most every 10 s),
+// one right away when the app is hidden (keepalive) and after the day change. Only one tab per device syncs: the one
+// holding the 'dbeta-sync' lock. The others reload what it merged from storage when it tells them, and tell it when they
+// saved a change, so a stale tab never pushes old copies.
+function syncKick(why) {
+  if (why === 'change' && SY) syncTellHolder(); // the other tabs hear of it once this write is stored
+  if (!SY || !S.syncHolder) return;
+  if (why === 'now') SY.syncNow().then(renderSyncBits);
+  else if (why === 'change') { SY.changed(); syncPump(2100); }
+  else if (why === 'hide') { clearTimeout(S.syncT); SY.pushNow({ keepalive: true }).then(syncHandOff, syncHandOff); }
+  else if (why === 'day') SY.pushNow().then(renderSyncBits); // DAY-11: weekend auto-skip and the day's records go up at once
+}
+function syncLoop() {
+  clearTimeout(S.syncT);
+  if (!SY || !S.syncHolder || document.hidden) return;
+  S.syncT = setTimeout(async () => {
+    try { if (SY) { await SY.check(); await SY.tick(); } } catch (e) { /* the client reports its own status */ }
+    renderSyncBits(); syncLoop();
+  }, 3000);
+}
+// The tabs talk through a small localStorage entry: its 'storage' event reaches the other tabs on GitHub Pages and on
+// file:// alike (a BroadcastChannel doesn't connect file:// tabs, whose origins are opaque).
+function syncPost(m) { try { localStorage.setItem(C.STORAGE.lsSyncPing, JSON.stringify(Object.assign({ at: Date.now(), r: Math.random() }, m))); } catch (e) { /* no other tab hears it */ } }
+const syncChan = { postMessage: syncPost };
+function syncTell(what) { if (S.syncHolder) syncPost({ t: 'reload', what }); }
+function syncTellHolder() { S.syncTellPending = true; } // sent once this tab's write has reached storage (saveOk)
+function reloadFromStore() { // another tab of this device changed the stored data: take it, keeping this tab's own unsent changes
+  return new Promise(done => {
+    const go = async () => {
+      if (!S.db || Object.keys(S.db._unsaved).length) { setTimeout(go, 300); return; } // this tab's own write first
+      let rows = []; try { rows = await Store.loadAll(); } catch (e) { return done(); }
+      if (rows.length) {
+        const db = C.fromRows(rows, S.device.deviceId);
+        db.meta.dirty = Object.assign({}, db.meta.dirty, S.db.meta.dirty);
+        db.meta.clock = Math.max(db.meta.clock, S.db.meta.clock);
+        S.db = db;
+        if (!G && !PG && !inlineLog && $('sheet').style.display !== 'block') render(); else renderHeader();
+      }
+      done();
+    };
+    go();
+  });
+}
+window.addEventListener('storage', e => {
+  if (e.key !== C.STORAGE.lsSyncPing || !e.newValue || !S.db) return;
+  let m = {}; try { m = JSON.parse(e.newValue) || {}; } catch (x) { return; }
+  if (m.t === 'reload' && !S.syncHolder) reloadFromStore();
+  if (m.t === 'changed' && S.syncHolder) reloadFromStore().then(() => syncKick('change'));
+});
+// The syncing tab is the one on screen: a tab that is hidden hands the lock on (a waiting tab takes it) and queues again.
+function syncWant(opts, first) {
+  return navigator.locks.request('dbeta-sync', opts, lock => {
+    if (!lock) { S.syncHolder = false; if (first) first(); syncWant({}); return null; } // someone else syncs; wait in line
+    S.syncHolder = true;
+    return new Promise(release => {
+      S.syncRelease = release;
+      if (first) first(); else reloadFromStore().then(() => { if (SY && S.syncHolder) { syncKick('now'); syncLoop(); } });
+    });
+  });
+}
+function syncLock() { // resolves once we know whether this tab syncs
+  return new Promise(res => {
+    if (!navigator.locks || !navigator.locks.request) { S.syncHolder = true; return res(); }
+    syncWant({ ifAvailable: true }, res).catch(() => { S.syncHolder = true; res(); });
+  });
+}
+function syncHandOff() {
+  if (!S.syncRelease || !navigator.locks) return;
+  const r = S.syncRelease; S.syncRelease = null; S.syncHolder = false; clearTimeout(S.syncT);
+  r(); syncWant({}).catch(() => {});
+}
+function syncPump(delay) { // uploads keep going until nothing waits (also in a tab that is hidden, as long as it holds the lock)
+  clearTimeout(S.syncPushT);
+  S.syncPushT = setTimeout(async () => {
+    if (!SY || !S.syncHolder) return;
+    try { await SY.tick(); } catch (e) { /* status shows it */ }
+    renderSyncBits();
+    if (SY && S.syncHolder && !SY.pending && !SY.paused && Object.keys(S.db.meta.dirty).length) syncPump(3000);
+  }, delay);
+}
+
 // ---------------------------------------------------------------- sheets and menus
 function openSheet(html, onClose) {
   const sh = $('sheet'); sh.onclick = sh.oninput = sh.onchange = null; sh.className = 'sheet'; // a popup's own layout class (MR-54 picker) never carries over
@@ -293,6 +658,7 @@ function renderHeader() {
 function renderBanners() {
   let h = '';
   if (S.saveError) h += '<div class="banner err">' + S.saveError + '</div>';
+  if (S.tab === 'plan') { const rp = reminderProblems(); if (rp.length) h += '<div class="banner rmline" data-rmfix role="button">⚠️ ' + esc(/Tap to/.test(rp[0]) ? rp[0] : 'Reminders: ' + rp[0] + '. Tap to fix') + '</div>'; } // REM-12: stays until fixed
   const aw = C.activeAway(S.db, today()); // AWAY-12, Q-23: on every main screen, above the past-day banner
   if (aw) h += '<div class="banner away"><button class="lnkb" data-awayopen>🏖 Away until ' + esc(shortDay(aw.to)) + '</button> · <button class="lnkb" data-awayend>End now</button></div>';
   $('banners').innerHTML = h;
@@ -1658,7 +2024,7 @@ function rerenderSteps() {
   const r = document.querySelector('[data-srenamein]'); if (r && document.activeElement !== r) { r.focus(); r.select(); }
 }
 function stepAct(label, fn, msg) {
-  const out = C.transact(S.db, label, fn);
+  let out; try { out = C.transact(S.db, label, fn); } catch (e) { toast(failMsg(e)); rerenderSteps(); return null; } // T3: a key-shaped step is refused
   save(); renderHeader();
   if (msg) toast(msg, { undo: () => { doUndo(out.tx); rerenderSteps(); } });
   rerenderSteps();
@@ -1831,7 +2197,7 @@ function openEntryEdit(entryId, after) {
     if (val('ee_day') !== undefined && (val('ee_day') !== e.day || val('ee_time') !== tIn)) { f.day = val('ee_day'); f.time = val('ee_time'); } // only a real change is a move
     let out;
     try { out = C.transact(S.db, 'entry-edit', () => C.editEntry(S.db, entryId, f, now)); }
-    catch (err) { console.error(err); toast('Something went wrong, nothing was changed'); return; }
+    catch (err) { if (!err || err.code !== 'looks-like-key') console.error(err); toast(failMsg(err)); return; }
     if (!out.result.ok) { $('ee_err').textContent = C.EDIT_REASONS[out.result.reason] || out.result.reason; return; }
     save(); render(); closeSheet();
     toast('✏️ Entry saved', { undo: () => doUndo(out.tx) });
@@ -1921,7 +2287,7 @@ function openLogSheet(t) {
 
 // ---------------------------------------------------------------- Quick Log (TASK-44..46)
 function openQuickLog() {
-  const st = { cat: S.db.settings.lastCategory || 'growth', what: 'none' };
+  const st = { cat: lastCat(), what: 'none' };
   const draw = () => {
     const keep = id => esc(($(id) || {}).value || '');
     openSheet('<h3>⚡ Quick Log</h3><label>What did you do?</label><input id="q_n" autocapitalize="sentences" value="' + keep('q_n') + '">' +
@@ -1972,7 +2338,7 @@ function formState0(t, g) {
     rem: t.reminder ? C.clone(t.reminder) : { on: false, time: '21:00', freq: t.type === 'recurring' ? 'recurring-due' : 'daily', days: [1, 2, 3, 4, 5], weekday: 1, dayOfMonth: 1, date: '' },
     showRem: !!(t.reminder && t.reminder.on), calcOpen: false
   } : {
-    name: '', cat: S.db.settings.lastCategory || 'growth', type: 'one-time', every: 3, sleep: '', group: '', newGroup: '', log: 'done', unit: '', ptsMode: 'fixed', fixed: '', amount: '', per: '',
+    name: '', cat: lastCat(), type: 'one-time', every: 3, sleep: '', group: '', newGroup: '', log: 'done', unit: '', ptsMode: 'fixed', fixed: '', amount: '', per: '',
     goalOn: false, goalT: '', goalP: 'day', rem: { on: false, time: '21:00', freq: 'daily', days: [1, 2, 3, 4, 5], weekday: 1, dayOfMonth: 1, date: '' }, showRem: false, calcOpen: false
   };
 }
@@ -2194,6 +2560,7 @@ function openAdd(cat) {
       ctl.redraw(false); const nm = box.querySelector('[name="name"]'); if (nm && !String(st.name).trim()) nm.focus(); return;
     }
     const f = fieldsFrom(st); closeSheet();
+    if (C.CATS.indexOf(f.category) >= 0) { S.device.lastCategory = f.category; saveDevice(); } // M1 (N2): this device's last category
     act('add', () => C.addTask(S.db, f, new Date()), 'Added "' + f.name + '"'); // ADD-14, ADD-X1: the form just closes; no "Add another"
   };
 }
@@ -2370,6 +2737,8 @@ function renderSettings(p) {
     '<div class="fcard"><b>Timers</b><label class="chk"><input type="checkbox" id="s_pauto"' + (S.db.settings.pomoAutoExtend ? ' checked' : '') + '> Always adjust the next phase automatically</label><div class="hint">Pomodoro: running over lengthens the next phase, skipping early shortens it, without asking.</div></div>' + // SET-9
     '<div class="fcard"><b>Day</b><label>A new day starts at</label><select id="s_reset">' + hours.map(i => '<option value="' + i + '"' + (i === rh ? ' selected' : '') + '>' + lbl(i) + '</option>').join('') + '</select>' +
       '<label>Week starts on</label><div class="opts" id="s_week">' + [['mon', 'Monday'], ['sun', 'Sunday']].map(([v, l]) => '<button type="button" class="opt' + ((S.db.settings.weekStart === 'sun' ? 'sun' : 'mon') === v ? ' on' : '') + '" data-wks="' + v + '">' + l + '</button>').join('') + '</div>' /* A4: two choices, chips */ + '</div>' + // H0
+    syncCard() + // S5: SET-1 order, after Day
+    remindersCard() + // R2: after Sync (SET-1)
     (() => { const ir = Object.assign({ batch: true, batchCount: 5, batchMinutes: 10 }, S.db.settings.insights || {}); // SET-6, INS-7
       return '<div class="fcard"><b>Insights</b><label class="chk"><input type="checkbox" name="ins_batch"' + (ir.batch ? ' checked' : '') + '> Leave out batch-ticked entries</label>' +
         '<div class="inl ibatch"><input id="s_icount" type="number" inputmode="numeric" min="2" max="50" value="' + ir.batchCount + '" aria-label="Entries"' + (ir.batch ? '' : ' disabled') + '><span>entries within</span><input id="s_imin" type="number" inputmode="numeric" min="1" max="120" value="' + ir.batchMinutes + '" aria-label="Minutes"' + (ir.batch ? '' : ' disabled') + '><span>minutes</span></div>' +
@@ -2380,7 +2749,7 @@ function renderSettings(p) {
     '<div class="fcard"><b>Backups</b>' +
     (S.backupNote ? '<div class="banner err">' + esc(S.backupNote) + '</div>' : '') +
     (!Backups.idb ? '<div class="hint">Backups aren\'t available in this browser.</div>'
-      : S.backups.length ? S.backups.map(b => '<div class="drow"><div><b>' + esc(C.fmtDay(b.day, today())) + '</b><span>' + (b.reason ? 'Before ' + (b.reason === 'import' ? 'an import' : 'a restore') + ' · ' : '') + plural(b.tasks, 'task') + ' · ' + b.entries + (b.entries === 1 ? ' entry' : ' entries') + '</span></div><button class="opt" data-bak="' + esc(b.id) + '">Restore</button></div>').join('')
+      : S.backups.length ? S.backups.map(b => '<div class="drow"><div><b>' + esc(C.fmtDay(b.day, today())) + '</b><span>' + (b.reason ? 'Before ' + (b.reason === 'import' ? 'an import' : b.reason === 'sync' ? 'sync' : 'a restore') + ' · ' : '') + plural(b.tasks, 'task') + ' · ' + b.entries + (b.entries === 1 ? ' entry' : ' entries') + '</span></div><button class="opt" data-bak="' + esc(b.id) + '">Restore</button></div>').join('')
         : '<div class="hint">No backups yet.</div>') + '<div id="s_rest"></div></div>' +
     '<div class="fcard"><div class="hint">Storage: ' + (Store.mode === 'idb' ? 'this device (IndexedDB)' : Store.mode === 'ls' ? 'this device (fallback storage, smaller)' : 'not saving') + '</div><div class="hint">' + esc(C.APP_NAME) + ' version ' + esc(C.VERSION) + '</div></div>';
   p.innerHTML = h;
@@ -2555,7 +2924,7 @@ function renderMetricsEdit(p) { // MET-19..23
 function saveMetricNames() { // names are saved when a box is left or on Done, without a redraw (so the next box keeps its focus)
   document.querySelectorAll('#pane-more .mxin').forEach(el => {
     const m = S.db.metrics[el.dataset.mxn], n = el.value.trim();
-    if (m && n && n !== m.name) { C.transact(S.db, 'metric-rename', () => C.renameMetric(S.db, m.id, n, new Date())); save(); }
+    if (m && n && n !== m.name) { try { C.transact(S.db, 'metric-rename', () => C.renameMetric(S.db, m.id, n, new Date())); save(); } catch (e) { toast(failMsg(e)); } }
   });
 }
 function metricsClick(t) { // every tap on the Metrics screens; true when handled
@@ -3145,6 +3514,10 @@ function onClick(e) {
   if (t.closest('#sheet-bg')) return closeSheet(); // NAV-7
   const wk = t.closest('#pane-more [data-wks]');
   if (wk) { const v = wk.dataset.wks === 'sun' ? 'sun' : 'mon'; if (v !== (S.db.settings.weekStart === 'sun' ? 'sun' : 'mon')) act('week-start', () => C.update(S.db, 'settings', 'settings', { weekStart: v }, new Date()), 'Weeks now start on ' + (v === 'sun' ? 'Sunday' : 'Monday')); return; } // H0, A4
+  if (t.closest('#spill')) return openSyncSettings(); // Q2: the pill opens Settings → Sync
+  if (t.closest('[data-rmfix]')) { S.tab = 'more'; S.more = 'settings'; render(); const c = $('rm_card'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'start' }); return; } // REM-12
+  const rmb = t.closest('#pane-more [data-rm]'); if (rmb) { const k = rmb.dataset.rm; if (k === 'here') return remindersHere(false); if (k === 'key') { const v = ($('rm_key').value || '').trim(); if (v && !/^[A-Za-z0-9_-]{80,100}$/.test(v)) return toast('That doesn\'t look like a reminder public key'); C.setShared(S.db, 'vapidPublic', v, new Date()); save(); render(); return toast(v ? '🔔 Reminder key saved' : 'Reminder key removed'); } return pushAction(k); }
+  const sy = t.closest('#pane-more [data-sy]'); if (sy) { const k = sy.dataset.sy; return k === 'setup' ? openSyncSetup(false) : k === 'change' ? openSyncSetup(true) : k === 'forget' ? openSyncForget() : k === 'rename' ? openSyncRename() : syncKick('now'); }
   const xp = t.closest('#pane-more [data-xp]'); if (xp) return xp.dataset.xp === 'backup' ? downloadBackup() : openExport(xp.dataset.xp); // EXP-1..4
   const sa = t.closest('[data-saway]'); if (sa) return awayAction(sa.dataset.saway); // WB-1: Away in Settings
   if (t.closest('[data-awayopen]')) return openAway(); // Q15: change the end date
@@ -3253,6 +3626,13 @@ function onClick(e) {
 }
 function onChange(e) {
   if (e.target.id === 's_theme') { S.device.theme = e.target.value; saveDevice(); applyTheme(); celebrate(); render(); toast('🎨 ' + C.THEME_LABELS[e.target.value]); return; } // THM-1: applies at once, with its confetti and sound
+  if (/^rm_(plan|ph|pm|pap)$/.test(e.target.id)) { // REM-14: the finish-plan reminder, off until she turns it on, 8:00 PM suggested (Q11)
+    const cur = Object.assign({ on: false, time: '20:00' }, S.db.settings.remindPlan || {});
+    if (e.target.id === 'rm_plan') cur.on = e.target.checked;
+    else { let hh = (+$('rm_ph').value) % 12; if ($('rm_pap').value === 'PM') hh += 12; cur.time = String(hh).padStart(2, '0') + ':' + $('rm_pm').value; }
+    act('remind-plan', () => C.update(S.db, 'settings', 'settings', { remindPlan: cur }, new Date()), cur.on ? '🔔 Reminder set: ' + new Date(2000, 0, 1, +cur.time.slice(0, 2), +cur.time.slice(3)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '🔕 Reminder turned off');
+    return;
+  }
   if (e.target.name === 'ins_batch' || e.target.id === 's_icount' || e.target.id === 's_imin') { // SET-6, INS-7
     const cur = Object.assign({ batch: true, batchCount: 5, batchMinutes: 10 }, S.db.settings.insights || {});
     if (e.target.name === 'ins_batch') cur.batch = e.target.checked;
@@ -3290,7 +3670,7 @@ function checkDay() {
   if (!S.db) return;
   if (curTheme() !== S.themeShown) applyTheme(); // Seasonal changes at midnight on the 1st even with the app left open (Q13)
   const now = new Date(), r = C.dayChange(S.db, now);
-  if (r.ran) { save(); S.viewDay = today(); render(); maybeBackup(); welcomeBack(); }
+  if (r.ran) { save(); S.viewDay = today(); render(); maybeBackup(); welcomeBack(); syncKick('day'); }
   // MR-44: hourly-goal tasks come back at the start of each hour, so the screen is redrawn when the hour turns,
   // but never in the middle of a drag or an open log form
   const hr = now.getHours();
@@ -3299,9 +3679,10 @@ function checkDay() {
 }
 function onVisibility() {
   if (!S.db) return;
-  if (document.hidden) { S.device.view = { day: S.viewDay, lastSeen: Date.now() }; saveDevice(); return; }
+  if (document.hidden) { S.device.view = { day: S.viewDay, lastSeen: Date.now() }; saveDevice(); syncKick('hide'); return; }
   S.viewDay = C.restoreViewDay(S.device.view, new Date(), resetHour());
   checkDay(); render();
+  if (SY && S.syncHolder) { SY.check().then(renderSyncBits); syncLoop(); } // back on screen: check at once, then every 3 s
 }
 
 // ---------------------------------------------------------------- boot
@@ -3338,16 +3719,23 @@ async function boot() {
   S.db = rows.length ? C.fromRows(rows, S.device.deviceId) : C.newDb(S.device.deviceId);
   if (!rows.length) saveAll();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  C.dayChange(S.db, new Date()); S.popQ = []; prepareDb(); save(); applyTheme();
+  const bakOk = await Backups.open(); // before sync, so a "Before sync" backup can be kept
+  // S6 (R-C): with sync set up, the first check runs before the day change (up to 3 s, then on offline), so a device that
+  // was away at the reset hour writes its day records from fresh data
+  if (syncStart()) { await syncLock(); if (S.syncHolder) await Promise.race([SY.check(), new Promise(r => setTimeout(r, 3000))]); }
+  const dc = C.dayChange(S.db, new Date()); S.popQ = []; prepareDb(); C.reminderOffPast(S.db, today(), new Date()); saveReminderTz(); save(); applyTheme(); // REM-10, REM-11
   S.viewDay = C.restoreViewDay(S.device.view, new Date(), resetHour());
   saveDevice();
   render(); welcomeBack();
+  S.booted = true;
+  if (SY && S.syncHolder) { if (dc && dc.ran) syncKick('day'); else syncKick('change'); syncLoop(); }
   if (S.device.lastVersion && S.device.lastVersion !== C.VERSION) toast('🆕 Updated to v' + C.VERSION); // APP-6
   S.device.lastVersion = C.VERSION; saveDevice();
   setInterval(checkDay, 30000);
   setInterval(timerTickUI, 250); // 4 times a second, so the shown second never skips (a 1 s timer drifts and jumps 2 s now and then); only changed text is written
-  if (await Backups.open()) maybeBackup();
-  if (location.hash === '#smoke') window.__smoke = { S, render, doImport, openDetail, tick, timerTickUI, celebrate, drainPopups, toast }; // used only by the headless smoke check
+  if (bakOk) maybeBackup();
+  swRegister().then(pushCheck);
+  if (/^#smoke/.test(location.hash)) window.__smoke = { S, sync: () => SY, openSyncQuestion, render, doImport, openDetail, tick, timerTickUI, celebrate, drainPopups, toast }; // used only by the headless smoke check
 }
 boot();
 })();
