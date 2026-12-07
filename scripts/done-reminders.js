@@ -1,5 +1,6 @@
 // Done! reminder sender (SYNC-PLAN-0.1.9 R5; REM-1, 2, 8, 13; old bugs B8, B9, B16). Runs in the done-beta repository's
-// GitHub Actions every 15 minutes, only once Isabella sets the variable REMINDERS_ON to "yes".
+// GitHub Actions, started every 5 minutes by an outside timer, with GitHub's own schedule as a backup; it only does
+// anything once Isabella sets the variable REMINDERS_ON to "yes".
 // It reads her data from the private done-beta-data repository, works out what is due with the app's OWN rules (core.js
 // sits next to this folder in done-beta, so there is one set of rules), sends each reminder to the reminder device with
 // web-push, and remembers what it sent in reminders/state.json on a separate branch ("reminders"), so her devices,
@@ -9,9 +10,8 @@ const path = require('path');
 const API = 'https://api.github.com';
 const STATE_BRANCH = 'reminders', STATE_PATH = 'reminders/state.json', KEEP_SENT_MS = 4 * 86400000;
 const TTL_S = 6 * 3600; // REM-8: kept up to 6 hours while the phone sleeps
-// Sent up to 5 minutes early: a run at 11:26 sends an 11:30 reminder. Done here, not in core.js, so the app's own rules stay
-// as they are; "already sent" is the sent list ('taskId|day'), so the next run (or one past midnight) never sends it again.
-const EARLY_MS = 5 * 60000;
+// Never early (Isabella, Dec 7; the 5-minute early window sent a 9:45 reminder at 9:40): a run sends what is due at or before
+// now; late and skipped runs still catch up from lastRun. "Already sent" is the sent list ('taskId|day'), so no run resends.
 
 function gh(fetchFn, token, repo) {
   const base = API + '/repos/' + repo;
@@ -63,7 +63,7 @@ async function run(o) {
   const data = await readData(call, C);
   if (!data) { log('no data stored yet'); return { ok: true, sent: 0 }; }
   const prev = await readState(call), st = prev.state, db = data.db, sh = C.sharedOf(db);
-  const upTo = now + EARLY_MS; // never more than 5 minutes early; lastRun stays the real time, so late and skipped runs still catch up
+  const upTo = now; // never early: due at or before now; lastRun is the real time, so late and skipped runs still catch up
   const due = C.remindersDue(db, upTo, st.lastRun, st.sent), checked = Object.values(db.tasks).filter(t => C.live(t) && t.reminder && t.reminder.on).length + (db.settings.remindPlan && db.settings.remindPlan.on ? 1 : 0);
   C.reminderLog(due, checked).forEach(l => log(l));
   const sub = sh.reminderDevice ? sh.pushSubs[sh.reminderDevice] : null;
