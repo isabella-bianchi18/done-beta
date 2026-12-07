@@ -387,7 +387,7 @@ function remindersCard() {
     (here ? pushHtml() : '') +
     '<label class="chk"><input type="checkbox" id="rm_plan"' + (rp.on ? ' checked' : '') + '> Remind me to finish today\'s plan</label>' + // REM-14, Q11: off, 8:00 PM suggested
     (rp.on ? '<div class="inl"><select id="rm_ph">' + [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(x => '<option' + (x === (p24 % 12 || 12) ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
-      '<select id="rm_pm">' + ['00', '15', '30', '45'].map(x => '<option' + (x === pm ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
+      '<select id="rm_pm">' + minuteOpts(pm) + '</select>' +
       '<select id="rm_pap"><option' + (p24 < 12 ? ' selected' : '') + '>AM</option><option' + (p24 >= 12 ? ' selected' : '') + '>PM</option></select></div><div class="hint">Only if What\'s on today isn\'t done yet. Quiet on Away days.</div>' : '') +
     '<details class="sylog"><summary>Reminder diagnostics (' + d.rows.length + ')</summary>' +
       (d.rows.length ? d.rows.map(r => '<div class="' + (r.bad ? 'rmbad' : '') + '"><span>' + esc(r.name) + '</span><span>' + esc(r.time12) + ' · ' + esc(r.how) + (r.bad ? ' ⚠️' : '') + '</span></div>').join('') : '<div><span>No task has a reminder yet. Set one in a task\'s Advanced tab.</span></div>') +
@@ -2390,11 +2390,13 @@ function formState0(t, g) {
   return t ? {
     name: t.name, cat: t.category, type: t.type, every: t.cadenceDays || 3, sleep: t.sleepUntil, group: t.group || '', newGroup: '', log: t.log, unit: t.unit,
     ptsMode: ptsModeFor(t.log, t.points.mode), fixed: t.points.fixed || '', amount: t.points.amount || '', per: t.points.per || '', goalOn: !!g, goalT: g ? g.target : '', goalP: g ? g.period : 'day',
-    rem: t.reminder ? C.clone(t.reminder) : { on: false, time: '21:00', freq: t.type === 'recurring' ? 'recurring-due' : 'daily', days: [1, 2, 3, 4, 5], weekday: 1, dayOfMonth: 1, date: '' },
-    showRem: !!(t.reminder && t.reminder.on), calcOpen: false
+    // 0.1.12 change 4: a saved reminder keeps its frequency ('recurring-due' reads as "On due days", the same rule); a task
+    // without one starts with its type's default, which follows a type change until she picks a frequency herself
+    rem: t.reminder ? Object.assign(C.clone(t.reminder), { freq: C.remFreq(t, t.reminder) }) : { on: false, time: '21:00', freq: C.remDefaultFreq(t.type), days: [1, 2, 3, 4, 5], weekday: 1, dayOfMonth: 1, date: '' },
+    remAuto: !t.reminder, showRem: !!(t.reminder && t.reminder.on), calcOpen: false
   } : {
     name: '', cat: lastCat(), type: 'one-time', every: 3, sleep: '', group: '', newGroup: '', log: 'done', unit: '', ptsMode: 'fixed', fixed: '', amount: '', per: '',
-    goalOn: false, goalT: '', goalP: 'day', rem: { on: false, time: '21:00', freq: 'daily', days: [1, 2, 3, 4, 5], weekday: 1, dayOfMonth: 1, date: '' }, showRem: false, calcOpen: false
+    goalOn: false, goalT: '', goalP: 'day', rem: { on: false, time: '21:00', freq: C.remDefaultFreq('one-time'), days: [1, 2, 3, 4, 5], weekday: 1, dayOfMonth: 1, date: '' }, remAuto: true, showRem: false, calcOpen: false
   };
 }
 function readForm(st, box) {
@@ -2406,7 +2408,7 @@ function readForm(st, box) {
   if (v('r_time_h') !== undefined) {
     let h = +v('r_time_h') % 12; if (v('r_time_ap') === 'PM') h += 12;
     st.rem.time = String(h).padStart(2, '0') + ':' + v('r_time_m');
-    if (v('r_freq') !== undefined) st.rem.freq = v('r_freq');
+    if (v('r_freq') !== undefined) { if (v('r_freq') !== st.rem.freq) st.remAuto = false; st.rem.freq = v('r_freq'); } // 0.1.12 change 4: her own pick stays
     if (v('r_weekday') !== undefined) st.rem.weekday = +v('r_weekday');
     if (v('r_dom') !== undefined) st.rem.dayOfMonth = v('r_dom') === 'last' ? 'last' : +v('r_dom');
     if (v('r_date') !== undefined) st.rem.date = v('r_date');
@@ -2435,13 +2437,9 @@ function formHtml(st, mode) {
     else h += '<div class="inl">Every <input name="every" type="number" min="1" value="' + esc(st.every) + '" class="short"> days</div>';
   }
   // ---- Advanced tab (ADV-3): group, due date, goal, sleep until, away behaviour, reminder, checklist
+  // 0.1.12 change 5 (Isabella): Goal, Group, Due date, Sleep until, Reminder, Checklist; then While I'm away and
+  // "Add to What's on today automatically" in their old relative order
   let a = '';
-  // A4 (tester): Group, the goal period and "While I'm away" are chips, like Category, Type, Log and Points above
-  a += '<label>Group (optional)</label>' + opts('group', [['', 'No group']].concat(groups.map(g => [g, g]), [['__new', '＋ New group']]), st.group || '');
-  if (st.group === '__new') a += '<input name="newGroup" placeholder="New group name" value="' + esc(st.newGroup) + '">';
-  if (st.type === 'one-time') a += '<label>Due date (optional)</label><input name="dueDate" type="date" data-opt="1" data-cal="Due date" value="' + esc(st.dueDate) + '">'; // DUE-1; Change 10: any day, past ones too; 0.1.11 change 14: Sleep until follows it (bindForm)
-  const scap = st.type === 'one-time' && st.dueDate ? C.addDays(st.dueDate, -1) : ''; // 0.1.11 change 14: the due date wins over Sleep until
-  if (scap && st.sleep && st.sleep > scap) st.sleep = scap > today() ? scap : '';
   const periods = st.type === 'one-time' ? [['total', 'total']] : PERIODS;
   if (st.type === 'one-time' && st.goalP !== 'total') st.goalP = 'total';
   const gm = +st.goalT || 0;
@@ -2449,16 +2447,22 @@ function formHtml(st, mode) {
     ? '<input name="goalH" type="number" min="0" placeholder="h" value="' + (gm ? Math.floor(gm / 60) || '' : '') + '"><span>h</span><input name="goalM" type="number" min="0" max="59" placeholder="min" value="' + (gm ? gm % 60 || '' : '') + '"><span>min</span>'
     : '<input name="goalT" type="number" min="0" placeholder="' + (st.log === 'count' ? st.unit || 'amount' : 'times') + '" value="' + esc(st.goalT) + '">') + (periods.length === 1 ? '<span>in total</span>' : '') + '</div>' +
     (periods.length > 1 ? opts('goalP', periods, st.goalP) : '');
+  // A4 (tester): Group, the goal period and "While I'm away" are chips, like Category, Type, Log and Points above
+  a += '<label>Group (optional)</label>' + opts('group', [['', 'No group']].concat(groups.map(g => [g, g]), [['__new', '＋ New group']]), st.group || '');
+  if (st.group === '__new') a += '<input name="newGroup" placeholder="New group name" value="' + esc(st.newGroup) + '">';
+  if (st.type === 'one-time') a += '<label>Due date (optional)</label><input name="dueDate" type="date" data-opt="1" data-cal="Due date" value="' + esc(st.dueDate) + '">'; // DUE-1; Change 10: any day, past ones too; 0.1.11 change 14: Sleep until follows it (bindForm)
+  const scap = st.type === 'one-time' && st.dueDate ? C.addDays(st.dueDate, -1) : ''; // 0.1.11 change 14: the due date wins over Sleep until
+  if (scap && st.sleep && st.sleep > scap) st.sleep = scap > today() ? scap : '';
   if (st.type === 'one-time') a += '<label>Sleep until (optional)</label><input name="sleep" type="date" data-opt="1" data-cal="Sleep until" min="' + C.addDays(today(), 1) + '"' + (scap ? ' max="' + scap + '"' : '') + ' value="' + esc(st.sleep) + '">'; // Change 10: a later day only
-  if (st.type === 'recurring') a += '<label>While I\'m away</label>' + opts('away', [['keep', 'Keeps its schedule'], ['pause', 'Pauses while I\'m away']], st.away === 'pause' ? 'pause' : 'keep'); // AWAY-3
-  if (st.type !== 'one-time') a += '<label>Add to What\'s on today automatically</label>' + // H (Dec 2): defaults to the type's own rule
-    opts('auto', [['on', st.type === 'recurring' ? 'Yes, when due' : 'Yes, every day'], ['off', 'No, I add it myself']], st.auto || (C.autoTodayDefault(st.type) ? 'on' : 'off'));
   a += reminderHtml(st);
   // MR-43: in task detail the live checklist (tick, rename, ✕, ⋮⋮, + Add step) sits in Advanced; it is the detail's only checklist
   const dt = mode === 'edit' && st.taskId ? S.db.tasks[st.taskId] : null;
   if (dt) { const ss = C.stepsState(S.db, dt, S.viewDay); a += '<h4>Steps' + (ss.length ? ' · ' + ss.filter(x => x.done).length + '/' + ss.length : '') + '</h4>' + checklistHtml(dt, 'detail'); }
   if (mode !== 'edit') a += '<label>Checklist (optional)</label><div class="steps-ed">' + st.steps.map((s, i) => '<div class="steprow" data-si="' + i + '"><span class="shandle" aria-label="Drag to reorder">⋮⋮</span><input name="step_' + i + '" value="' + esc(s.text) + '" placeholder="Step"><button type="button" class="opt" data-sdel="' + i + '" aria-label="Remove step">✕</button></div>').join('') +
     '</div><button type="button" class="link" data-f="addstep">+ Add step</button>'; // CHK-1
+  if (st.type === 'recurring') a += '<label>While I\'m away</label>' + opts('away', [['keep', 'Keeps its schedule'], ['pause', 'Pauses while I\'m away']], st.away === 'pause' ? 'pause' : 'keep'); // AWAY-3
+  if (st.type !== 'one-time') a += '<label>Add to What\'s on today automatically</label>' + // H (Dec 2): defaults to the type's own rule
+    opts('auto', [['on', st.type === 'recurring' ? 'Yes, when due' : 'Yes, every day'], ['off', 'No, I add it myself']], st.auto || (C.autoTodayDefault(st.type) ? 'on' : 'off'));
   h += '<label>What do you log?</label>' + opts('log', [['done', 'Just done'], ['time', 'Time'], ['count', 'Count']], st.log);
   if (st.log === 'count') h += '<label>Count unit</label><input name="unit" placeholder="e.g. pages" value="' + esc(st.unit) + '">';
   st.ptsMode = ptsModeFor(st.log, st.ptsMode);
@@ -2516,16 +2520,29 @@ function pointsPreview(st) { // ADD-10; empty boxes mean no points (PTF-1)
   const r = +st.amount / +st.per;
   return st.log === 'time' ? 'So 1 hour = ' + Math.floor(r * 60) + ' pts' : 'So 20 ' + (st.unit || 'units') + ' = ' + Math.floor(r * 20) + ' pts';
 }
+/** 0.1.12 change 2: reminder minutes in 5-minute steps (was 15). A saved minute off that grid (old data, e.g. :07) stays a
+ *  choice, selected, so opening and saving never moves her time. */
+function minuteOpts(cur) {
+  const list = []; for (let m = 0; m < 60; m += 5) list.push(String(m).padStart(2, '0'));
+  if (cur && /^\d\d$/.test(cur) && list.indexOf(cur) < 0) { list.push(cur); list.sort(); }
+  return list.map(x => '<option' + (x === cur ? ' selected' : '') + '>' + x + '</option>').join('');
+}
 function reminderHtml(st) { // ADD-12: stored now, sent in the reminders slice
   const r = st.rem, [hh, mm] = (r.time || '21:00').split(':'), h24 = +hh, h12 = h24 % 12 || 12;
   let h = '<label class="chk"><input type="checkbox" data-f="remon"' + (r.on ? ' checked' : '') + '> 🔔 Reminder (optional)</label>';
   if (!r.on) return h;
-  h += '<div class="rem">' + (st.type === 'recurring' ? '<div class="hint">Remind me when this becomes due again, at:</div>' : '') +
+  // 0.1.12 change 4: "On due days" is offered for a recurring task and a one-time task with a due date; a saved one that no
+  // longer applies (due date cleared) stays selected, marked, so nothing changes without her
+  const dueOk = st.type === 'recurring' || (st.type === 'one-time' && !!st.dueDate);
+  if (r.freq === 'once' && !r.date) r.date = st.dueDate && st.dueDate >= today() ? st.dueDate : today(); // a one-time reminder starts on the due date (or today)
+  h += '<div class="rem">' + (st.type === 'recurring' && r.freq === 'due-days' ? '<div class="hint">Remind me when this becomes due again, at:</div>' : '') +
     '<div class="inl"><select name="r_time_h">' + [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(x => '<option' + (x === h12 ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
-    '<select name="r_time_m">' + ['00', '15', '30', '45'].map(x => '<option' + (x === mm ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
+    '<select name="r_time_m">' + minuteOpts(mm) + '</select>' +
     '<select name="r_time_ap"><option' + (h24 < 12 ? ' selected' : '') + '>AM</option><option' + (h24 >= 12 ? ' selected' : '') + '>PM</option></select></div>';
-  if (st.type !== 'recurring') {
-    h += '<select name="r_freq" data-rerender="1">' + [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['once', 'One-time']].map(([v, l]) => '<option value="' + v + '"' + (r.freq === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+  {
+    const fo = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['once', 'One-time']];
+    if (dueOk || r.freq === 'due-days') fo.unshift(['due-days', dueOk ? 'On due days' : 'On due days (needs a due date)']);
+    h += '<select name="r_freq" data-rerender="1" aria-label="How often">' + fo.map(([v, l]) => '<option value="' + v + '"' + (r.freq === v ? ' selected' : '') + (v === 'due-days' && !dueOk ? ' disabled' : '') + '>' + l + '</option>').join('') + '</select>';
     if (r.freq === 'daily') h += '<div class="opts wd">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((l, i) => '<button type="button" class="opt' + (r.days.indexOf(i) >= 0 ? ' on' : '') + '" data-wd="' + i + '">' + l + '</button>').join('') + '</div>';
     if (r.freq === 'weekly') h += '<select name="r_weekday">' + ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((l, i) => '<option value="' + i + '"' + (r.weekday === i ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
     if (r.freq === 'monthly') { const o = [['1', 'First day']]; for (let d = 2; d <= 31; d++) o.push([String(d), 'Day ' + d]); o.push(['last', 'Last day']); h += '<select name="r_dom">' + o.map(([v, l]) => '<option value="' + v + '"' + (String(r.dayOfMonth) === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>'; }
@@ -2548,6 +2565,7 @@ function bindForm(box, st, mode, onChange) {
     if (e.target.name === 'dueDate') { // 0.1.11 change 14: Sleep until can't go past the day before the due date
       const sl = box.querySelector('[name="sleep"]'), v = e.target.value, cap = v ? C.addDays(v, -1) : '';
       if (sl) { if (cap) sl.max = cap; else sl.removeAttribute('max'); if (cap && sl.value > cap) sl.value = cap > today() ? cap : ''; dayFieldSync(sl); }
+      if (box.querySelector('[name="r_freq"]')) { readForm(st, box); redraw(false); return; } // 0.1.12 change 4: "On due days" follows the due date
     }
     readForm(st, box);
     const prev = box.querySelector('[data-prev]'); if (prev) prev.textContent = pointsPreview(st);
@@ -2569,6 +2587,7 @@ function bindForm(box, st, mode, onChange) {
       readForm(st, box);
       const k = o.parentNode.dataset.key, was = st[k]; st[k] = o.dataset.v;
       if (k === 'log' && was !== st.log) logSwitch(st, was); // PTF-1 defaults; 0.1.11 change 4: points carry over
+      if (k === 'type' && st.remAuto) st.rem.freq = C.remDefaultFreq(st.type); // 0.1.12 change 4: no reminder saved yet, so its default follows the type
       if (k === 'type') st.goalP = st.type === 'one-time' ? 'total' : st.goalP === 'total' ? 'day' : st.goalP; // B1: leaving One-time goes back to "per day"
       redraw(false); return;
     }
@@ -2615,12 +2634,40 @@ function fieldsFrom(st) {
     sleepUntil: st.type === 'one-time' || st.type === 'recurring' ? st.sleep || '' : '', /* 0.1.11 change 8: saving a recurring task keeps its sleep */ awayMode: st.type === 'recurring' && st.away === 'pause' ? 'pause' : 'keep', group,
     autoToday: st.type === 'one-time' || !st.auto ? null : st.auto === 'on', /* H: core keeps it only when it differs from the type's rule */
     log: st.log, unit: st.log === 'count' ? String(st.unit).trim() : '', points, goal,
-    reminder: st.rem.on ? Object.assign({}, st.rem, { freq: st.type === 'recurring' ? 'recurring-due' : st.rem.freq }) : (st.rem.on === false && st.hadRem ? Object.assign({}, st.rem, { on: false }) : null)
+    reminder: st.rem.on ? Object.assign({}, st.rem) /* 0.1.12 change 4: the frequency she sees (recurring tasks get the picker too) */ : (st.rem.on === false && st.hadRem ? Object.assign({}, st.rem, { on: false }) : null)
+  };
+}
+/** 0.1.12 change 3: "Add tasks from a list": paste one task per line ("Water plants, home, 3"), a live preview, then one Add with
+ *  one Undo. The default category starts at Home every time (not the device's last-used category, which it never changes). */
+function openBulkAdd() {
+  let cat = 'home';
+  openSheet('<h3>Add tasks from a list</h3><p class="hint">One task per line: name, then a category and points if you like, e.g. "Water plants, home, 3". They\'re added as one-time tasks.</p>' +
+    '<label for="bk_text">Tasks</label><textarea id="bk_text" class="tfield bktext" rows="6" placeholder="Water plants, home, 3&#10;Email the landlord&#10;Read 20 pages, growth" autocapitalize="sentences"></textarea>' +
+    '<label>Default category</label><div id="bk_cat"></div><div id="bk_prev" class="bkprev" aria-live="polite"></div>' +
+    '<div class="btns"><button class="sec" data-bk="cancel">Cancel</button><button class="pri" data-bk="add" disabled>Add tasks</button></div>');
+  const draw = () => {
+    $('bk_cat').innerHTML = opts('bkcat', C.CATS.map(k => [k, C.CAT_LABEL[k]]), cat);
+    const items = C.parseTaskList(S.db, $('bk_text').value, cat), ok = items.filter(it => !it.problem);
+    $('bk_prev').innerHTML = items.length ? '<ul>' + items.map(it => '<li class="' + (it.problem ? 'bad' : '') + '">' + (it.problem
+      ? '<b>' + esc(it.text) + '</b><span class="bkwhy">Line ' + it.line + ': ' + esc(it.problem) + '. Not added.</span>'
+      : '<b>' + esc(it.name) + '</b><span class="bkmeta"><span class="chip tint-' + it.category + '">' + esc(C.CAT_LABEL[it.category]) + '</span>' + (it.points ? '<span>' + plural(it.points, 'point') + '</span>' : '<span>no points</span>') + (it.dup ? '<span class="bkdup">already have one</span>' : '') + '</span>') + '</li>').join('') + '</ul>' : '';
+    const b = $('sheet').querySelector('[data-bk="add"]'); b.disabled = !ok.length; b.textContent = ok.length ? 'Add ' + plural(ok.length, 'task') : 'Add tasks';
+    return ok;
+  };
+  draw();
+  $('bk_text').oninput = draw;
+  $('sheet').onclick = e => {
+    const o = e.target.closest('.opts[data-key="bkcat"] .opt'); if (o) { cat = o.dataset.v; draw(); return; }
+    const b = e.target.closest('[data-bk]'); if (!b || b.disabled) return;
+    if (b.dataset.bk === 'cancel') return closeSheet();
+    const items = C.parseTaskList(S.db, $('bk_text').value, cat), n = items.filter(it => !it.problem).length; closeSheet();
+    act('bulk-add', () => C.addTasksFromList(S.db, items, new Date()), 'Added ' + plural(n, 'task'));
   };
 }
 function openAdd(cat) {
   const st = formState(null); if (cat) st.cat = cat;
-  openSheet('<h3>New task</h3><div id="f_box"></div><div class="btns"><button class="sec" data-a="cancel">Cancel</button><button class="pri" data-a="add">Add</button></div>');
+  openSheet('<h3>New task</h3><button type="button" class="link bklink" id="f_bulk">📋 Add several from a list</button><div id="f_box"></div><div class="btns"><button class="sec" data-a="cancel">Cancel</button><button class="pri" data-a="add">Add</button></div>');
+  $('f_bulk').onclick = () => { closeSheet(); openBulkAdd(); }; // 0.1.12 change 3
   const box = $('f_box');
   const ctl = bindForm(box, st, 'add', probs => { $('sheet').querySelector('[data-a="add"]').disabled = probs.length > 0; });
   $('sheet').querySelector('.btns').onclick = e => {
@@ -2831,6 +2878,7 @@ function renderSettings(p) {
       '<label>Week starts on</label><div class="opts" id="s_week">' + [['mon', 'Monday'], ['sun', 'Sunday']].map(([v, l]) => '<button type="button" class="opt' + ((S.db.settings.weekStart === 'sun' ? 'sun' : 'mon') === v ? ' on' : '') + '" data-wks="' + v + '">' + l + '</button>').join('') + '</div>' /* A4: two choices, chips */ + '</div>' + // H0
     syncCard() + // S5: SET-1 order, after Day
     remindersCard() + // R2: after Sync (SET-1)
+    '<div class="fcard"><b>📋 Add tasks from a list</b><button class="sec wide" data-bulk="1">Paste a list of tasks</button><div class="hint">One per line, e.g. "Water plants, home, 3". They\'re added as one-time tasks.</div></div>' + // 0.1.12 change 3
     (() => { const ir = Object.assign({ batch: true, batchCount: 5, batchMinutes: 10 }, S.db.settings.insights || {}); // SET-6, INS-7
       return '<div class="fcard"><b>Insights</b><label class="chk"><input type="checkbox" name="ins_batch"' + (ir.batch ? ' checked' : '') + '> Leave out batch-ticked entries</label>' +
         '<div class="inl ibatch"><input id="s_icount" type="number" inputmode="numeric" min="2" max="50" value="' + ir.batchCount + '" aria-label="Entries"' + (ir.batch ? '' : ' disabled') + '><span>entries within</span><input id="s_imin" type="number" inputmode="numeric" min="1" max="120" value="' + ir.batchMinutes + '" aria-label="Minutes"' + (ir.batch ? '' : ' disabled') + '><span>minutes</span></div>' +
@@ -3612,6 +3660,7 @@ function onClick(e) {
   const rmb = t.closest('#pane-more [data-rm]'); if (rmb) { const k = rmb.dataset.rm; if (k === 'here') return remindersHere(false); if (k === 'key') { const v = ($('rm_key').value || '').trim(); if (v && !/^[A-Za-z0-9_-]{80,100}$/.test(v)) return toast('That doesn\'t look like a reminder public key'); C.setShared(S.db, 'vapidPublic', v, new Date()); save(); render(); return toast(v ? '🔔 Reminder key saved' : 'Reminder key removed'); } return pushAction(k); }
   const sy = t.closest('#pane-more [data-sy]'); if (sy) { const k = sy.dataset.sy; return k === 'setup' ? openSyncSetup(false) : k === 'change' ? openSyncSetup(true) : k === 'forget' ? openSyncForget() : k === 'rename' ? openSyncRename() : syncKick('now'); }
   if (t.closest('#pane-more [data-upd]')) return updateNow(); // 0.1.11 change 1
+  if (t.closest('#pane-more [data-bulk]')) return openBulkAdd(); // 0.1.12 change 3
   const xp = t.closest('#pane-more [data-xp]'); if (xp) return xp.dataset.xp === 'backup' ? downloadBackup() : openExport(xp.dataset.xp); // EXP-1..4
   const sa = t.closest('[data-saway]'); if (sa) return awayAction(sa.dataset.saway); // WB-1: Away in Settings
   if (t.closest('[data-awayopen]')) return openAway(); // Q15: change the end date

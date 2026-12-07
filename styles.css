@@ -274,6 +274,19 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
    on the row, so the name takes the rest; on a narrow phone a long goal wraps inside the column rather than squeezing the name */
 .prow .pside { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; flex: 0 1 auto; max-width: 36%; min-width: 0; text-align: right; }
 .prow .pside .ppill, .prow .pside .pdue { white-space: normal; overflow-wrap: break-word; max-width: 100%; }
+/* 0.1.12 change 3: Add tasks from a list */
+/* 0.1.12 fix: .tfield (later in this file) made the box a 999px pill whose curve hid text; this more specific rule wins.
+   A 10 px radius with 12 px / 14 px padding keeps every line, the placeholder and the scrolled text clear of the corners. */
+.tfield.bktext { border-radius: 10px; padding: 12px 14px; min-height: 8.5em; resize: vertical; line-height: 1.4; display: block; }
+.bklink { display: block; margin: -4px 0 6px; padding: 4px 0; font-size: .85rem; }
+.bkprev ul { list-style: none; margin: 10px 0 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+.bkprev li { padding: 7px 0; border-top: 1px solid var(--border); min-width: 0; }
+.bkprev li b { display: block; overflow-wrap: anywhere; font-size: .92rem; }
+.bkmeta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: .76rem; color: var(--dim); margin-top: 2px; }
+.bkmeta .chip { padding: 1px 8px; border-radius: 9px; color: var(--text); }
+.bkmeta .chip.tint-growth { background: var(--growth-tint); } .bkmeta .chip.tint-home { background: var(--home-tint); } .bkmeta .chip.tint-work { background: var(--work-tint); }
+.bkdup { color: #92400e; }
+.bkprev li.bad b { color: var(--danger); } .bkwhy { display: block; font-size: .76rem; color: var(--danger); overflow-wrap: anywhere; }
 .snbtns { display: grid; gap: 8px; margin-top: 10px; } .snbtns small { color: var(--dim); font-weight: 400; } /* 0.1.11 change 8: Sleep until… */
 .pmet { white-space: nowrap; } /* 0.1.11 change 6: the met tick stays on the line of the text before it */
 .prow .pside:has(.ppill) { max-width: 50%; } /* 0.1.11 change 6: room for "4/4 times this week ✓" on one line on a phone; longer text still wraps, tick attached */

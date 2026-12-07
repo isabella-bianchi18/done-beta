@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.11'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.12'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -460,11 +460,22 @@ function tzMoment(day, hhmm, tz) { // the instant a wall-clock time happens on t
 }
 /** "9:00", "09:00" -> "09:00"; anything else -> null (shown in diagnostics, never sent). */
 function normTime(s) { const m = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(String(s == null ? '' : s)); if (!m || +m[1] > 23 || +m[2] > 59) return null; return pad(+m[1]) + ':' + m[2]; }
+/** 0.1.12 change 4: a reminder's frequency. 'recurring-due' (saved before 0.1.12, the only choice a recurring task had) is
+ *  "On due days"; a recurring task's reminder with no frequency is too. Every other saved frequency is kept as it is. */
+function remFreq(t, r) { const f = r && r.freq; return f === 'recurring-due' || (!f && t.type === 'recurring') ? 'due-days' : f || 'daily'; }
+/** The frequency a NEW reminder starts with for a task type: one-time -> One-time, recurring -> On due days, else Daily. */
+function remDefaultFreq(type) { return type === 'one-time' ? 'once' : type === 'recurring' ? 'due-days' : 'daily'; }
 function remindsOn(db, t, r, day) { // the reminder's schedule (REM-4, REM-5)
   const wd = weekday(day);
-  if (r.freq === 'recurring-due' || t.type === 'recurring') { // once, on the day it becomes due: due today, and yesterday it either wasn't due or got done (an overdue task doesn't remind again)
+  if (remFreq(t, r) === 'due-days') { // 0.1.12 change 4 "On due days" ('recurring-due' before 0.1.12, the same rule)
+    if (t.type === 'one-time') return !!t.dueDate && t.dueDate === day; // the due date only, not each overdue day
+    if (t.type !== 'recurring') return false; // daily and evergreen tasks aren't offered it
+    // once, on the day it becomes due (after a Sleep until or Due early too): due today, and yesterday it either wasn't due
+    // or got done (an overdue task doesn't remind again)
     const y = addDays(day, -1);
-    return dueAtStart(db, t, day, true, true) && (!dueAtStart(db, t, y, true, true) || dayDone(db, t, y));
+    if (!dueAtStart(db, t, day, true, true)) return false;
+    if (t.repeat === 'weekdays' && (t.weekdays || []).indexOf(wd) >= 0 && !sleepOn(t, day)) return true; // each chosen weekday is a due day, even after a missed one (WKD-2)
+    return !dueAtStart(db, t, y, true, true) || dayDone(db, t, y);
   }
   if (r.freq === 'weekly') return wd === +r.weekday;
   if (r.freq === 'monthly') { const p = parseDay(day); return r.dayOfMonth === 'last' ? p.d === daysInMonth(p.y, p.m) : p.d === +r.dayOfMonth; } // months without that day are skipped
@@ -500,7 +511,7 @@ function remindersDue(db, nowMs, lastRunMs, sent, opts) {
       fire(t.id, day, hhmm, ad => {
         if (awayOn(db, ad) && !(t.type === 'recurring' && t.awayMode === 'keep')) return null; // REM-7, AWAY-4
         if (reminderMet(db, t, ad)) return null;
-        return { title: t.name, body: t.type === 'recurring' ? 'This is due again today.' : 'Reminder from your task list.' }; // REM-9
+        return { title: t.name, body: remFreq(t, r) === 'due-days' ? (t.type === 'recurring' ? 'This is due again today.' : 'This is due today.') : 'Reminder from your task list.' }; // REM-9
       });
     });
   });
@@ -518,18 +529,19 @@ function reminderLog(due, checked) {
   return ['checked ' + (checked == null ? '?' : checked) + ' reminders, due ' + due.length].concat(due.map(x => 'due #' + hashId(x.taskId) + ' ' + x.occurrence));
 }
 function fmt12(hhmm) { const [h, m] = hhmm.split(':').map(Number); return (h % 12 || 12) + ':' + pad(m) + ' ' + (h < 12 ? 'AM' : 'PM'); }
-const REM_FREQ = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', once: 'One-time', 'recurring-due': 'When due again' };
+const REM_FREQ = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', once: 'One-time', 'due-days': 'On due days' };
 /** Settings → Reminders: each reminder in 12-hour time, unreadable times, the saved zone and a mismatch with this device's. */
 function reminderDiagnostics(db, liveTz) {
   const sh = sharedOf(db), rows = [];
   Object.values(db.tasks).forEach(t => {
     const r = t.reminder; if (!live(t) || t.archived || !r || !r.on) return;
-    const hhmm = normTime(r.time), freq = t.type === 'recurring' ? 'recurring-due' : r.freq;
+    const hhmm = normTime(r.time), freq = remFreq(t, r);
     let how = REM_FREQ[freq] || 'Daily';
     if (freq === 'weekly') how += ', ' + WD[+r.weekday || 0];
     if (freq === 'monthly') how += r.dayOfMonth === 'last' ? ', last day' : ', day ' + r.dayOfMonth;
     if (freq === 'once') how += ', ' + (r.date ? fmtDay(r.date, '0000') : 'no date');
-    rows.push({ taskId: t.id, name: t.name, time12: hhmm ? fmt12(hhmm) : String(r.time || ''), how, bad: !hhmm || (freq === 'once' && !isDayKey(r.date)) });
+    if (freq === 'due-days' && t.type === 'one-time') how += t.dueDate ? ', ' + fmtDay(t.dueDate, '0000') : ', no due date';
+    rows.push({ taskId: t.id, name: t.name, time12: hhmm ? fmt12(hhmm) : String(r.time || ''), how, bad: !hhmm || (freq === 'once' && !isDayKey(r.date)) || (freq === 'due-days' && t.type === 'one-time' && !t.dueDate) });
   });
   rows.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   const rp = db.settings.remindPlan;
@@ -1954,6 +1966,53 @@ function movePlan(db, planId, beforePlanId, now) { // MR-46: drag a plan's tab b
 // PLAN-SLICE-2.md section 2. Nothing is cached or stored about ticks: everything below reads entries and marks,
 // so undo, past-day ticks and History edits are always reflected.
 function createdDayOf(db, task) { const d = task.createdAt ? new Date(task.createdAt) : null; return d && !isNaN(d) ? dayFor(d, db.settings.resetHour) : ''; }
+/** 0.1.12 change 3: "Add tasks from a list". One task per line, `name[, part][, part]`: a later part that is a category name
+ *  (any case) sets the category, a whole number 0 or more sets the points (as the task form's Points box: 0 or empty = none);
+ *  at most one of each, in either order. Blank lines and empty parts (a trailing comma) are skipped. A line with a problem
+ *  gets `problem` in plain words and is not added. `dup` notes a name a live task already has (still allowed). */
+function parseTaskList(db, text, defaultCat) {
+  const have = new Set(Object.values(db.tasks).filter(t => live(t)).map(t => String(t.name).trim().toLowerCase()));
+  const byLabel = {}; CATS.forEach(k => { byLabel[k] = k; byLabel[String(CAT_LABEL[k]).toLowerCase()] = k; });
+  const out = [];
+  String(text == null ? '' : text).split(/\r\n|\r|\n/).forEach((raw, i) => {
+    if (!raw.trim()) return;
+    const parts = raw.split(',').map(s => s.trim()), name = parts[0], rest = parts.slice(1).filter(Boolean);
+    const it = { line: i + 1, text: raw.trim(), name, category: defaultCat || 'home', points: 0, catGiven: false, problem: '', dup: false };
+    if (!name) it.problem = 'No name before the first comma';
+    else if (looksLikeKey(raw)) it.problem = 'That looks like a sync key, so it won\'t be added';
+    else if (rest.length > 2) it.problem = 'Too many parts: give at most a category and a number after the name';
+    else rest.forEach(p => {
+      if (it.problem) return;
+      const cat = byLabel[p.toLowerCase()];
+      if (cat) { if (it.catGiven) it.problem = 'Two categories ("' + p + '"): give one'; else { it.category = cat; it.catGiven = true; } return; }
+      if (/^[+-]?\d+([.,]\d*)?$|^[+-]?[.,]\d+$/.test(p)) {
+        if (it.ptsGiven) it.problem = 'Two numbers ("' + p + '"): give one points number';
+        else if (!/^\d+$/.test(p)) it.problem = '"' + p + '" isn\'t a whole number of points (0 or more)';
+        else { it.points = +p; it.ptsGiven = true; }
+        return;
+      }
+      it.problem = '"' + p + '" isn\'t a category (' + CATS.map(k => CAT_LABEL[k]).join(', ') + ') or a number';
+    });
+    delete it.ptsGiven;
+    if (!it.problem && have.has(name.toLowerCase())) it.dup = true;
+    out.push(it);
+  });
+  return out;
+}
+/** Add the lines without a problem as one-time tasks, with the task form's defaults ("Just done", points only when given). */
+function addTasksFromList(db, items, now) {
+  return items.filter(it => !it.problem).map(it => addTask(db, { name: it.name, category: it.category, type: 'one-time', log: 'done',
+    points: it.points > 0 ? { mode: 'fixed', fixed: it.points, amount: 0, per: 0 } : { mode: 'none', fixed: 0, amount: 0, per: 0 } }, now));
+}
+/** 0.1.12 bug 1: a plan row of a task with its own goal is crossed off only when that goal is met for the period holding `day`
+ *  (day / week / month / year, or a one-time task's total). null = no such goal (an hourly goal keeps its MR-44 rule), so the
+ *  row uses the task's usual rule: any completion crosses it off. */
+function rowGoalMet(db, task, day) {
+  const g = goalFor(task, day);
+  if (!g || g.period === 'hour') return null;
+  if (g.period === 'total') return oneTimeFinished(task, contributions(db, task.id, day));
+  return valueOf(task, contributions(db, task.id, day, periodStart(g.period, day, db.settings.weekStart))) >= g.target;
+}
 function dayDone(db, task, day) { // done on that day, by the same rules as the Tasks tab
   const cs = contributions(db, task.id, day, day);
   return task.type === 'one-time' ? completions(cs) >= 1 : doneOnDay(task, cs);
@@ -2221,6 +2280,7 @@ function planView(db, planId, day, today) {
       done = start <= day && !rp.never && !rp.due;
     } // P-BUG-1 (Isabella): a daily task's tick is for that day only, in every plan (a one-off plan's window kept yesterday's tick)
     else { done = false; for (let d = start; d <= day && !done; d = addDays(d, 1)) done = dayDone(db, t, d); }
+    if (!r.planGoal && start <= day) { const gm = rowGoalMet(db, t, day); if (gm !== null) done = gm; } // 0.1.12 bug 1: the task's goal decides
     rows.push({ taskId: t.id, done, goal: r.planGoal, current, start });
   });
   return { plan, rows, sleep, done: rows.filter(x => x.done).length, total: rows.length };
@@ -2235,7 +2295,7 @@ function setTodayGoal(db, day, taskId, target, now) {
 }
 function todayRow(db, day, id) { // done by the day's goal when it has one, otherwise by the task's own rules
   const t = db.tasks[id], e = dayEditOf(db, day, id), g = e && e.planGoal;
-  if (!g) return { taskId: id, done: dayDone(db, t, day), goal: null, current: null, start: day };
+  if (!g) { const gm = rowGoalMet(db, t, day); return { taskId: id, done: gm !== null ? gm : dayDone(db, t, day), goal: null, current: null, start: day }; } // 0.1.12 bug 1
   const current = valueOf(t, contributions(db, id, day, day));
   return { taskId: id, done: current >= g.target, goal: g, current, start: day };
 }
@@ -2754,7 +2814,7 @@ const api = {
   groupKey, ensureGroup, groupInfo, groupsList,
   normTask, currentGoal, goalFor, withGoal, addTask, editTask, orderBetween, reorder, setGroup, sortedBy,
   pointsFor, hasPoints, makeEntry, contributions, valueOf, lifetimePoints, tasksDoneOn, index,
-  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, pickLine, sleepOn, sleepTask, wakeTask, sleepCap, oneTimeAsleep, recentValues, investedMinutes,
+  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, pickLine, rowGoalMet, remFreq, remDefaultFreq, parseTaskList, addTasksFromList, sleepOn, sleepTask, wakeTask, sleepCap, oneTimeAsleep, recentValues, investedMinutes,
   logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, editEntry, EDIT_REASONS, recentEntries,
   FACES, FACE_WORDS, metricsList, convertMetrics, addMetric, renameMetric, moveMetric, archiveMetric, unarchiveMetric, deleteMetric, metricsOn, ratingOf, setRating, clearRating, dayRatings,
   metricStats, faceOf, trend, metricMonth, pairsFor, pearson, strengthOf, linkSentence, strongestLinks,
