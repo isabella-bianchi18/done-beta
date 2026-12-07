@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.12'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.13'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -639,6 +639,23 @@ function ensureGroup(db, name, now) {
   return String(name).trim();
 }
 function groupInfo(db, name) { const g = db.groups['g:' + groupKey(name)]; return g || { name, colorIndex: 0 }; }
+/** 0.1.13 change 1: where a group sits in its Tasks-tab section, on the same scale as task.order. A group she has dragged keeps
+ *  its own number (orders[type] on the group record, synced: the newer change wins); one never dragged sits at its first
+ *  member, as before. */
+function groupSortKey(db, key, type) {
+  const g = db.groups['g:' + key], o = g && live(g) && g.orders ? g.orders[type] : null;
+  if (o != null) return o;
+  let m = Infinity; Object.values(db.tasks).forEach(t => { if (live(t) && t.type === type && groupKey(t.group) === key && t.order < m) m = t.order; });
+  return m === Infinity ? 0 : m;
+}
+/** Drop a whole group between two neighbours of its section (their sort keys; null at an end). */
+function moveGroup(db, key, type, prevKey, nextKey, now) {
+  const id = 'g:' + key, g = db.groups[id];
+  const v = orderBetween(prevKey, nextKey);
+  if (!g || !live(g)) { const name = (Object.values(db.tasks).find(t => live(t) && groupKey(t.group) === key) || {}).group || key; ensureGroup(db, name, now); }
+  const cur = db.groups[id];
+  return update(db, 'groups', id, { orders: Object.assign({}, cur.orders || {}, { [type]: v }) }, now);
+}
 function groupsList(db, type) {
   const seen = {};
   Object.values(db.tasks).forEach(t => {
@@ -1829,6 +1846,13 @@ function buildTasksView(db, F, query, viewDay, opts) {
       const gi = groupInfo(db, x.task.group);
       seen[k] = { kind: 'group', key: k, name: gi.name, colorIndex: gi.colorIndex, type, members: [] }; items.push(seen[k]);
     });
+    // 0.1.13 change 1: once a group of this section has been dragged, groups take their own places among the loose tasks
+    // (groupSortKey); dated one-time tasks still come first (DUE-2). Recurring "by due" keeps its own order.
+    if (!(type === 'recurring' && recurSort === 'due') && items.some(it => it.kind === 'group' && (db.groups['g:' + it.key] || {}).orders && db.groups['g:' + it.key].orders[type] != null)) {
+      const k = it => (it.kind === 'group' ? groupSortKey(db, it.key, type) : it.task.order), dated = it => (type === 'one-time' && it.kind === 'task' && it.task.dueDate ? 0 : 1);
+      const idx = new Map(items.map((it, i) => [it, i]));
+      items.sort((a, b) => dated(a) - dated(b) || (dated(a) === 0 ? idx.get(a) - idx.get(b) : k(a) - k(b) || idx.get(a) - idx.get(b)));
+    }
     items.forEach(it => {
       if (it.kind !== 'group') return;
       const mem = all.filter(x => !x.task.archived && x.task.type === type && groupKey(x.task.group) === it.key && !x.state.finished);
@@ -2004,14 +2028,14 @@ function addTasksFromList(db, items, now) {
   return items.filter(it => !it.problem).map(it => addTask(db, { name: it.name, category: it.category, type: 'one-time', log: 'done',
     points: it.points > 0 ? { mode: 'fixed', fixed: it.points, amount: 0, per: 0 } : { mode: 'none', fixed: 0, amount: 0, per: 0 } }, now));
 }
-/** 0.1.12 bug 1: a plan row of a task with its own goal is crossed off only when that goal is met for the period holding `day`
- *  (day / week / month / year, or a one-time task's total). null = no such goal (an hourly goal keeps its MR-44 rule), so the
- *  row uses the task's usual rule: any completion crosses it off. */
+/** 0.1.12 bug 1: a plan row of a task with its own DAY goal is crossed off only when that day's goal is met; a one-time task's
+ *  total goal only when the total is met. null = no such goal, so the row uses the task's usual rule (any completion that day):
+ *  no goal, an hourly goal (MR-44), and (0.1.13 bug, Isabella) a week / month / year goal, whose pill still shows its progress. */
 function rowGoalMet(db, task, day) {
   const g = goalFor(task, day);
-  if (!g || g.period === 'hour') return null;
+  if (!g || (g.period !== 'day' && g.period !== 'total')) return null;
   if (g.period === 'total') return oneTimeFinished(task, contributions(db, task.id, day));
-  return valueOf(task, contributions(db, task.id, day, periodStart(g.period, day, db.settings.weekStart))) >= g.target;
+  return valueOf(task, contributions(db, task.id, day, day)) >= g.target;
 }
 function dayDone(db, task, day) { // done on that day, by the same rules as the Tasks tab
   const cs = contributions(db, task.id, day, day);
@@ -2814,7 +2838,7 @@ const api = {
   groupKey, ensureGroup, groupInfo, groupsList,
   normTask, currentGoal, goalFor, withGoal, addTask, editTask, orderBetween, reorder, setGroup, sortedBy,
   pointsFor, hasPoints, makeEntry, contributions, valueOf, lifetimePoints, tasksDoneOn, index,
-  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, pickLine, rowGoalMet, remFreq, remDefaultFreq, parseTaskList, addTasksFromList, sleepOn, sleepTask, wakeTask, sleepCap, oneTimeAsleep, recentValues, investedMinutes,
+  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, pickLine, rowGoalMet, groupSortKey, moveGroup, remFreq, remDefaultFreq, parseTaskList, addTasksFromList, sleepOn, sleepTask, wakeTask, sleepCap, oneTimeAsleep, recentValues, investedMinutes,
   logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, editEntry, EDIT_REASONS, recentEntries,
   FACES, FACE_WORDS, metricsList, convertMetrics, addMetric, renameMetric, moveMetric, archiveMetric, unarchiveMetric, deleteMetric, metricsOn, ratingOf, setRating, clearRating, dayRatings,
   metricStats, faceOf, trend, metricMonth, pairsFor, pearson, strengthOf, linkSentence, strongestLinks,

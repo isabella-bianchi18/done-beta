@@ -3522,6 +3522,8 @@ function onPointerDown(e) {
   if (ptabEl) { if (e.button === 0 && ptabEl.dataset.ptab !== 'today') tabDown(e, ptabEl); return; } // MR-46
   const prw0 = e.target.closest('#planlist .prow');
   if (prw0) { if (e.button === 0 && !e.target.closest('button,input,select,a,label,.steplist')) planDown(e, prw0); return; } // PLD-1; MR-38: the row's checklist is not a row gesture
+  const ghEl = e.target.closest('#tasklist .bucket > .group > .gh');
+  if (ghEl) { if (e.button === 0) groupDown(e, ghEl); return; } // 0.1.13 change 1: a group's header lifts the whole group
   const sw = e.target.closest('.sw[data-id]');
   if (!sw || e.target.closest('button,input,select,a,label')) return;
   if (e.button !== 0) return;
@@ -3566,7 +3568,69 @@ function moveDrag(x, y) {
   const last = items[items.length - 1];
   if (last) last.after(G.ph); else if (inGroup) box.querySelector(':scope > .gh').after(G.ph); else box.appendChild(G.ph);
 }
+// 0.1.13 change 1: drag a whole group by its header within its section (One-time, Daily, Recurring, Evergreen). Same feel as
+// cards (DRG-1): the mouse drags as soon as it moves, a finger after the ~0.4 s hold; a quick tap still opens / closes it.
+// A copy follows the pointer, a line shows where it lands (never inside another group), and the page scrolls near its edges.
+let GG = null;
+function groupDown(e, head) {
+  const grp = head.parentNode, mouse = lastPointerType === 'mouse';
+  GG = { g: C.gestureStart(e.clientX, e.clientY, { mouse, noSwipe: true }), grp, head, key: grp.dataset.grp, type: grp.dataset.type, name: grp.dataset.gname, bucket: grp.parentNode, pid: e.pointerId, x: e.clientX, y: e.clientY };
+  if (mouse) { e.preventDefault(); return; }
+  const mine = GG;
+  GG.timer = setTimeout(() => { if (GG !== mine) return; GG.g = C.gestureHold(GG.g); if (GG.g.mode === 'drag') { groupDragStart(); groupDragMove(GG.x, GG.y); } }, C.HOLD_MS);
+}
+const gItems = (box, skip) => [...box.children].filter(c => c !== skip && !c.classList.contains('gdrop-line') && (c.matches('.sw[data-id]') || c.matches('.group')));
+function groupDragStart() {
+  clearSelection();
+  const grp = GG.grp, r = grp.getBoundingClientRect();
+  const cl = grp.cloneNode(true); cl.removeAttribute('data-grp'); cl.classList.add('drag-clone', 'gdrag-clone');
+  Object.assign(cl.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', maxHeight: Math.min(r.height, 220) + 'px', overflow: 'hidden' });
+  document.body.appendChild(cl);
+  const line = document.createElement('div'); line.className = 'gdrop-line';
+  const items = gItems(GG.bucket, null), i0 = items.indexOf(grp);
+  GG.was = [items[i0 - 1] || null, items[i0 + 1] || null];
+  grp.parentNode.insertBefore(line, grp); grp.style.display = 'none';
+  Object.assign(GG, { clone: cl, line, offX: GG.g.x0 - r.left, offY: GG.g.y0 - r.top });
+  buzz();
+  try { GG.head.setPointerCapture(GG.pid); } catch (err) { /* ignore */ }
+  const tick = () => { if (!GG || !GG.clone) return; const m = 60, h = innerHeight, sp = GG.y < m ? -Math.ceil((m - GG.y) / 4) : GG.y > h - m ? Math.ceil((GG.y - (h - m)) / 4) : 0; if (sp) { scrollBy(0, sp); groupDragMove(GG.x, GG.y); } GG.raf = requestAnimationFrame(tick); };
+  GG.raf = requestAnimationFrame(tick); // near the top or bottom edge the page scrolls, faster the closer the finger
+}
+function groupDragMove(x, y) {
+  GG.clone.style.left = (x - GG.offX) + 'px'; GG.clone.style.top = (y - GG.offY) + 'px';
+  const items = gItems(GG.bucket, GG.grp); // only the section's own top-level items: never inside a group
+  const next = items.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  if (next) { if (GG.line.nextElementSibling !== next) GG.bucket.insertBefore(GG.line, next); }
+  else { const last = items[items.length - 1]; if (last && last.nextElementSibling !== GG.line) last.after(GG.line); }
+}
+function groupPointerMove(e) {
+  GG.x = e.clientX; GG.y = e.clientY;
+  GG.g = C.gestureMove(GG.g, e.clientX, e.clientY);
+  if (GG.g.mode === 'drag') { if (!GG.clone) groupDragStart(); groupDragMove(e.clientX, e.clientY); return; }
+  if (GG.g.mode !== 'pending') { clearTimeout(GG.timer); GG = null; } // a finger moving before the hold scrolls the page
+}
+function groupGestureEnd() {
+  const cur = GG; GG = null; clearTimeout(cur.timer); cancelAnimationFrame(cur.raf);
+  if (cur.clone) cur.clone.remove();
+  cur.grp.style.display = '';
+  return cur;
+}
+function groupPointerUp() {
+  const action = C.gestureEnd(GG.g), dragged = !!GG.clone;
+  let prev = null, next = null;
+  if (dragged) { const items = gItems(GG.bucket, GG.grp), at = [...GG.bucket.children].indexOf(GG.line); prev = items.filter(c => [...GG.bucket.children].indexOf(c) < at).pop() || null; next = items.find(c => [...GG.bucket.children].indexOf(c) > at) || null; GG.line.remove(); }
+  const cur = groupGestureEnd();
+  if (!dragged || action !== 'drop') return; // a tap: the click handler opens / closes the group (TASK-38)
+  dragJustEnded = Date.now();
+  if (prev === cur.was[0] && next === cur.was[1]) return; // put back where it was
+  // dated one-time tasks always come first (DUE-2), so they don't take part in the group's number
+  const keyOf = el => (el.matches('.group') ? C.groupSortKey(S.db, el.dataset.grp, cur.type) : S.db.tasks[el.dataset.id].order);
+  const undated = el => !(cur.type === 'one-time' && el && el.matches('.sw[data-id]') && (S.db.tasks[el.dataset.id] || {}).dueDate);
+  const pk = prev && undated(prev) ? keyOf(prev) : null, nk = next && undated(next) ? keyOf(next) : null;
+  act('group-move', () => C.moveGroup(S.db, cur.key, cur.type, pk, nk, new Date()), 'Moved ' + cur.name);
+}
 function onPointerMove(e) {
+  if (GG) return groupPointerMove(e);
   if (MD) return metricDragMove(e);
   if (SD) return stepDragMove(e);
   if (TG) return tabPointerMove(e);
@@ -3587,7 +3651,7 @@ function onPointerMove(e) {
   }
 }
 // While a card is lifted, stop the page from scrolling under the finger (the card allows vertical panning otherwise).
-function onTouchMove(e) { if (MD || (G && G.g.mode === 'drag') || (PG && PG.g.mode === 'drag') || (TG && TG.drag)) e.preventDefault(); }
+function onTouchMove(e) { if ((GG && GG.g.mode === 'drag') || MD || (G && G.g.mode === 'drag') || (PG && PG.g.mode === 'drag') || (TG && TG.drag)) e.preventDefault(); }
 function endGesture() {
   const cur = G; G = null;
   clearTimeout(cur.timer);
@@ -3600,6 +3664,7 @@ function endGesture() {
   return cur;
 }
 function onPointerUp(e) {
+  if (GG) return groupPointerUp(e);
   if (MD) return metricDragEnd(e);
   if (SD) return stepDragEnd(e);
   if (TG) return tabPointerUp(e);
@@ -3627,6 +3692,13 @@ function placeholderTarget() {
   const ref = prev || next, after = !!prev;
   if (!ref) return inGroup ? { kind: 'grp', name: box.dataset.gname } : null;
   let tid = ref.dataset.id;
+  if (ref.matches('.group') && !inGroup && !pinned) { // 0.1.13 change 1: next to a group that has its own place, the card goes between the two neighbours' numbers
+    const me = S.db.tasks[G.id], gr = S.db.groups['g:' + ref.dataset.grp];
+    if (gr && gr.orders && gr.orders[me.type] != null) {
+      const keyOf = el => (!el ? null : el.matches('.group') ? C.groupSortKey(S.db, el.dataset.grp, me.type) : S.db.tasks[el.dataset.id].order);
+      return { kind: 'key', v: [keyOf(prev), keyOf(next)] };
+    }
+  }
   if (ref.matches('.group')) { // beside a group, not in it: next to its first or last member
     const me = S.db.tasks[G.id], k = ref.dataset.grp;
     const mem = Object.values(S.db.tasks).filter(x => C.live(x) && x.id !== me.id && x.type === me.type && C.groupKey(x.group) === k).sort((a, b) => a.order - b.order);
@@ -3638,6 +3710,7 @@ function placeholderTarget() {
 }
 function doDrop(me, tgt) {
   if (tgt.kind === 'grp') { act('group', () => C.setGroup(S.db, me.id, tgt.name, new Date()), 'Moved to group "' + tgt.name + '"'); return; }
+  if (tgt.kind === 'key') { act('move', () => C.update(S.db, 'tasks', me.id, { order: C.orderBetween(tgt.v[0], tgt.v[1]), group: '' }, new Date()), null); return; } // 0.1.13 change 1
   act('move', () => {
     if (tgt.group !== null && C.groupKey(me.group) !== C.groupKey(tgt.group)) C.update(S.db, 'tasks', me.id, { group: tgt.group || '' }); // TASK-35
     C.reorder(S.db, me.id, tgt.t.id, tgt.after, tgt.pinned, new Date()); // writes the moved task only (TASK-36, no C11)
@@ -3833,7 +3906,7 @@ async function boot() {
   document.addEventListener('pointerdown', onPointerDown);
   document.addEventListener('pointermove', onPointerMove);
   document.addEventListener('pointerup', onPointerUp);
-  document.addEventListener('pointercancel', () => { if (TG) tabGestureEnd(); if (PG) planGestureEnd(); if (G) { endGesture(); clearMarks(); } clearTimeout(lp); });
+  document.addEventListener('pointercancel', () => { if (GG) { if (GG.line) GG.line.remove(); groupGestureEnd(); } if (TG) tabGestureEnd(); if (PG) planGestureEnd(); if (G) { endGesture(); clearMarks(); } clearTimeout(lp); });
   // MR-31 (Isabella: nothing ever zooms). iOS Safari can ignore user-scalable=no, so pinch gestures and two-finger moves
   // are cancelled here too. One-finger moves (scroll, swipe, drag) are left alone.
   ['gesturestart', 'gesturechange'].forEach(n => document.addEventListener(n, e => e.preventDefault(), { passive: false }));
