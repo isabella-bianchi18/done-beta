@@ -697,7 +697,8 @@ function renderHeader() {
   const t = today(), d = S.viewDay;
   // WB-2 (Isabella): the day picker shows only where the day changes something: Plan, Tasks and Metrics. Elsewhere it is hidden
   // (History picks its day on the calendar; timers always work on today), and the chosen day is kept for when she comes back.
-  $('daypicker').hidden = !(S.tab === 'plan' || S.tab === 'tasks' || (S.tab === 'more' && S.more === 'metrics'));
+  // 0.1.14 change 2: Achievements too (its day's achievements follow the picked day)
+  $('daypicker').hidden = !(S.tab === 'plan' || S.tab === 'tasks' || (S.tab === 'more' && (S.more === 'metrics' || S.more === 'achievements')));
   // Dec 2 (Isabella): on a past day "↩ Today" sits in this row in place of the "Today ·" prefix; the row is the same height either way,
   // so nothing above or below it moves and nothing is covered (there is no separate past-day banner any more)
   $('daypicker').innerHTML = '<button data-day="-1" aria-label="Previous day">◀</button><span class="dlab">' +
@@ -1159,20 +1160,29 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
   const inPlan = new Set(pid === 'today' ? C.todayList(S.db, S.viewDay).main : C.planView(S.db, pid, S.viewDay, today()).rows.map(r => r.taskId));
   const chosen = new Set(inPlan);
   const tasks = Object.values(S.db.tasks).filter(t => C.live(t) && !t.archived && (inPlan.has(t.id) || !(t.type === 'one-time' && C.taskState(S.db, t, S.viewDay).finished))) // finished one-time tasks are left out (one already in the plan stays, so it can be taken out)
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
+  // 0.1.14 change 4: in the Tasks tab's order (Pinned, then each section's cards and groups as placed there), not A to Z.
+  // Tasks the Tasks tab doesn't show (a finished one-time task still in this plan) come at the end of their section.
+  const tab = C.tasksTabOrder(S.db, S.viewDay, sortOpts()), rank = {}, gOf = {}, pin = {};
+  tab.forEach((e, i) => { rank[e.id] = i; gOf[e.id] = e.group; pin[e.id] = e.pinned; });
+  const rk = t => (rank[t.id] != null ? rank[t.id] : 1e9);
+  tasks.sort((a, b) => rk(a) - rk(b));
   const info = {}; tasks.forEach(t => { info[t.id] = pickInfo(t); });
-  let q = '';
-  const shown = k => tasks.filter(t => t.type === k && (!q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0));
+  let q = '', cat = ''; // 0.1.14 change 3: one category at a time, or all ('')
+  const shown = k => tasks.filter(t => (k === 'pinned' ? !!pin[t.id] : t.type === k && !pin[t.id]) && (!cat || t.category === cat) && (!q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0));
+  const SECS = (tasks.some(t => pin[t.id]) ? ['pinned'] : []).concat(C.TYPES), secName = k => (k === 'pinned' ? '📌 Pinned' : TYPE_ICON[k] + ' ' + C.TYPE_LABEL[k]);
+  const rows = r => { let h = '', last = ''; r.forEach(t => { const g = gOf[t.id] || ''; if (g && g !== last) h += '<div class="pkgh">📁 ' + esc(t.group) + '</div>'; last = g; h += row(t); }); return h; }; // a group's tasks together, under its name
+  const cats = () => ['work', 'home', 'growth'].map(k => '<button type="button" class="chip c-' + k + (cat === k ? ' on' : '') + '" data-pkcat="' + k + '" aria-pressed="' + (cat === k) + '"><b>' + CAT_ICON[k] + ' ' + esc(C.CAT_LABEL[k]) + '</b></button>').join('');
   const row = t => '<button type="button" class="pkrow tint-' + t.category + (chosen.has(t.id) ? ' sel' : '') + '" data-pick="' + esc(t.id) + '" aria-pressed="' + chosen.has(t.id) + '">' +
     '<span class="pkn"><b>' + esc(t.name) + '</b><span>' + esc(info[t.id]) + '</span></span><span class="pkck" aria-hidden="true">' + (chosen.has(t.id) ? '✓' : '') + '</span></button>';
   const chips = () => C.TYPES.map(k => '<button type="button" class="pkchip" data-pksec="' + k + '"><i>' + TYPE_ICON[k] + '</i><b>' + esc(C.TYPE_LABEL[k]) + '</b><span>' + shown(k).length + '</span></button>').join('');
-  const list = () => C.TYPES.map(k => { const r = shown(k); return '<div class="pksec" id="pks-' + k + '"><div class="pksh">' + TYPE_ICON[k] + ' ' + esc(C.TYPE_LABEL[k]) + '<span>' + r.length + '</span></div>' + (r.length ? r.map(row).join('') : '<div class="empty small">Nothing here.</div>') + '</div>'; }).join('');
+  const list = () => SECS.map(k => { const r = shown(k); if (k === 'pinned' && !r.length) return ''; return '<div class="pksec" id="pks-' + k + '"><div class="pksh">' + esc(secName(k)) + '<span>' + r.length + '</span></div>' + (r.length ? rows(r) : '<div class="empty small">Nothing here.</div>') + '</div>'; }).join('');
   const foot = () => {
     const add = [...chosen].filter(id => !inPlan.has(id)).length, rem = [...inPlan].filter(id => !chosen.has(id)).length;
     return '<b>' + chosen.size + ' selected</b>' + (add || rem ? ' · ' + [add ? 'adds ' + add : '', rem ? 'removes ' + rem : ''].filter(Boolean).join(', ') : '');
   };
   const pname = pid === 'today' ? "What's on today" : S.db.plans[pid].name;
-  openSheet('<h3>Add to ' + esc(pname) + '</h3>' + searchBox('<input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') +
+  openSheet('<h3>Add to ' + esc(pname) + '</h3><div class="pkcats" id="pk_cats">' + cats() + '</div>' + searchBox('<input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') +
     '<div class="pkchips" id="pk_chips">' + chips() + '</div><div id="pk_list" class="pklist">' + list() + '</div>' +
     '<div class="pkfoot"><span class="pkcnt" id="pk_cnt">' + foot() + '</span><button class="sec" data-pk="cancel">Cancel</button><button class="pri" data-pk="done">Done</button></div>');
   const sh = $('sheet'); sh.classList.add('pksheet'); sh.style.display = 'flex'; // MR-54: only the list scrolls; the footer stays on screen
@@ -1180,6 +1190,8 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
   sh.onclick = e => {
     const pr = e.target.closest('[data-pick]');
     if (pr) { const id = pr.dataset.pick; if (chosen.has(id)) chosen.delete(id); else chosen.add(id); pr.outerHTML = row(S.db.tasks[id]); $('pk_cnt').innerHTML = foot(); return; }
+    const cb = e.target.closest('[data-pkcat]');
+    if (cb) { cat = cat === cb.dataset.pkcat ? '' : cb.dataset.pkcat; $('pk_cats').innerHTML = cats(); $('pk_list').innerHTML = list(); $('pk_chips').innerHTML = chips(); $('pk_list').scrollTop = 0; return; } // 0.1.14 change 3: tap again for all
     const ch = e.target.closest('[data-pksec]');
     if (ch) { // MR-54: a chip jumps to its section (the list box scrolls, never the page)
       const L = $('pk_list'), sec = $('pks-' + ch.dataset.pksec);
@@ -1287,9 +1299,13 @@ function planGestureEnd() {
   document.querySelectorAll('#planlist h4.also.tmp').forEach(h => h.remove());
   return { cur, drop };
 }
-function planPointerUp() {
+function planPointerUp(e) {
   const action = C.gestureEnd(PG.g), { cur, drop } = planGestureEnd();
-  if (action === 'drop') { dragJustEnded = Date.now(); if (drop) planDrop(cur, drop); return; }
+  if (action === 'drop') { // 0.1.14 change 8: a drop away from the list (and not on a plan's tab) moves nothing and says so
+    dragJustEnded = Date.now();
+    if (cur.clone && (!drop || (!drop.tab && outsideList(e, $('planlist'))))) return refused();
+    if (drop) planDrop(cur, drop); return;
+  }
   if (action === 'swipe-left' || action === 'swipe-right') { dragJustEnded = Date.now(); buzz(); planRowTap(cur.row); } // PLAN-27 on a phone
   // a tap is handled by the click that follows
 }
@@ -1297,6 +1313,7 @@ function planDrop(cur, d) {
   const t = S.db.tasks[cur.id]; if (!t) return;
   const now = new Date(), day = S.viewDay;
   if (d.tab) {
+    if (d.tab !== 'today' && !C.live(S.db.plans[d.tab])) return refused(); // 0.1.14 change 8: that plan is gone
     const name = d.tab === 'today' ? "What's on today" : (S.db.plans[d.tab] || {}).name;
     return act('plan-move', () => C.moveToPlan(S.db, cur.from, d.tab, t.id, day, now), (cur.from === 'also' ? '📋 Added to "' : '↪️ Moved to "') + name + '"');
   }
@@ -1305,7 +1322,7 @@ function planDrop(cur, d) {
   if (cur.from === 'also' && d.list !== 'also') return act('today-add', () => { C.todayAdd(S.db, day, t.id, now); C.todayMove(S.db, day, t.id, d.before, now); }, '➕ Added "' + t.name + '" to today\'s list'); // PLAN-41, WB-22
   const was = planRowsIn(d.list).map(r => r.dataset.prow), want = was.filter(id => id !== t.id);
   want.splice(d.before ? want.indexOf(d.before) : want.length, 0, t.id);
-  if (want.join() === was.join()) return; // put back where it was
+  if (want.join() === was.join()) return 'same'; // put back where it was
   if (d.list === 'also') act('also-move', () => C.alsoMove(S.db, day, t.id, d.before, now)); // WB-20
   else if (d.list === 'today') act('today-move', () => C.todayMove(S.db, day, t.id, d.before, now)); // PLAN-26
   else act('plan-move', () => C.movePlanRow(S.db, d.list, t.id, d.before, now));
@@ -1355,14 +1372,14 @@ function tabGestureEnd() {
   document.querySelectorAll('#pane-plan .ptab.drop-before, #pane-plan .ptab.drop-after').forEach(b => b.classList.remove('drop-before', 'drop-after'));
   return cur;
 }
-function tabPointerUp() {
+function tabPointerUp(e) {
   const cur = tabGestureEnd();
   if (!cur.drag) return; // a tap: the click that follows opens the tab
   dragJustEnded = Date.now();
   if (cur.before === undefined) return;
   const ids = C.plansList(S.db).map(p => p.id), want = ids.filter(id => id !== cur.id);
   want.splice(cur.before ? want.indexOf(cur.before) : want.length, 0, cur.id);
-  if (want.join() === ids.join()) return; // dropped where it was
+  if (want.join() === ids.join()) return refuseIfOutside(e, document.querySelector('#pane-plan .ptabs')); // dropped where it was (0.1.14 change 8: say so when released away from the row)
   act('plan-order', () => C.movePlan(S.db, cur.id, cur.before, new Date()), '↔️ Moved "' + S.db.plans[cur.id].name + '"');
 }
 function openMoveTo(taskId, from) { // PLAN-27 "Move to…", the way without dragging
@@ -1931,7 +1948,7 @@ function chip(row, key, label, count, on, extra) {
   return '<button class="chip ' + (on ? 'on ' : '') + (extra || '') + '" data-row="' + row + '" data-key="' + key + '"><b>' + label + '</b><span>' + (count == null ? '&nbsp;' : count) + '</span></button>';
 }
 function renderTasksBody() {
-  const F = S.F, v = C.buildTasksView(S.db, F, S.q, S.viewDay, { recurSort: S.device.recurSort });
+  const F = S.F, v = C.buildTasksView(S.db, F, S.q, S.viewDay, sortOpts());
   $('chips').innerHTML =
     '<div class="row">' + chip('cats', 'all', 'All', null, !F.cats.length && !F.archived) + C.CATS.map(k => chip('cats', k, CAT_ICON[k] + ' ' + C.CAT_LABEL[k], v.counts.cats[k], F.cats.indexOf(k) >= 0, 'c-' + k)).join('') + chip('archived', 'archived', ARCH_ICON + ' Archived', v.counts.archived, F.archived, 'arch') + '</div>' +
     '<div class="row">' + chip('types', 'all', 'All', null, !F.types.length) + C.TYPES.map(k => chip('types', k, TYPE_ICON[k] + ' ' + C.TYPE_LABEL[k], v.counts.types[k], F.types.indexOf(k) >= 0)).join('') + '</div>';
@@ -1941,8 +1958,8 @@ function renderTasksBody() {
   if (F.archived) { $('tasklist').innerHTML = h + '<div class="archlist">' + v.list.map(x => card(x.task, x.state, { noSwipe: true })).join('') + '</div>'; return; } // 0.1.7: the gap under the search bar the normal list gets from its buttons
   if (v.pinned.length) h += '<h4>📌 Pinned</h4><div class="bucket" data-bucket="pinned">' + v.pinned.map(x => card(x.task, x.state, { pinned: true })).join('') + '</div>';
   v.sections.forEach(sec => {
-    if (v.showHeads) h += '<h4>' + TYPE_ICON[sec.type] + ' ' + esc(sec.label) + (sec.type === 'recurring' ? ' <button class="sortsw" data-act="sort">↕️ ' + (S.device.recurSort === 'due' ? 'by due' : 'custom') + '</button>' : '') + '</h4>';
-    else if (sec.type === 'recurring') h += '<div class="sortline"><button class="sortsw" data-act="sort">↕️ ' + (S.device.recurSort === 'due' ? 'by due' : 'custom') + '</button></div>';
+    if (v.showHeads) h += '<h4>' + TYPE_ICON[sec.type] + ' ' + esc(sec.label) + (sortKey(sec.type) ? ' ' + sortBtn(sec.type) : '') + '</h4>';
+    else if (sortKey(sec.type)) h += '<div class="sortline">' + sortBtn(sec.type) + '</div>';
     h += '<div class="bucket" data-bucket="' + sec.type + '">';
     if (!sec.items.length) h += '<div class="empty small">Nothing here ✨</div>';
     sec.items.forEach(it => { h += it.kind === 'task' ? card(it.task, it.state) : groupHtml(it); });
@@ -2128,6 +2145,7 @@ function stepDragEnd(e) {
   const cur = SD; SD = null;
   const others = [...cur.list.querySelectorAll(cur.sel)].filter(r => r !== cur.row);
   const to = others.filter(r => { const b = r.getBoundingClientRect(); return b.top + b.height / 2 < e.clientY; }).length;
+  if (outsideList(e, cur.list)) { cur.list.querySelectorAll('.drop-before,.drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after')); cur.row.classList.remove('lifted'); return refused(); } // 0.1.14 change 8
   if (cur.deck) { // the current task keeps timing; only the order of what's next changes
     if (syncTimer()) return timerChangedElsewhere();
     const st = S.device.timer; if (st && st.plan) timerSave(C.planTimerMove(st, cur.key, to + 1)); return render();
@@ -3389,6 +3407,7 @@ function drainPopups() { // badge and Level Up popups wait for any open popup to
 function prepareDb() { // after load, import or restore: old metrics and techniques once; what the history already earned is marked seen (ACH-8, C4)
   const now = new Date();
   C.convertMetrics(S.db, now, today()); C.convertTechs(S.db, now);
+  C.migrateOneTimeOrder(S.db, today(), now); // 0.1.14 change 7: once, One-time keeps the order the old due-date rule showed
   if (C.needsSeed(S.db)) C.seedBadges(S.db, today(), now);
   else C.seedDec2Badges(S.db, today(), now); // ACH-8: the Dec 2 badges her history already earned don't pop up
 }
@@ -3451,10 +3470,11 @@ function metricDragMove(e) {
   const after = rows.find(r => { const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
   list.insertBefore(MD.row, after || list.querySelector('.mxadd'));
 }
-function metricDragEnd() {
+function metricDragEnd(e) {
   const cur = MD; MD = null; cur.row.classList.remove('dragging');
   const nx = cur.row.nextElementSibling, before = nx && nx.dataset.mxrow ? nx.dataset.mxrow : null;
   const ids = C.metricsList(S.db, false).map(m => m.id), was = ids[ids.indexOf(cur.id) + 1] || null;
+  if (outsideList(e, $('mxedit'))) { renderMore(); return refused(); } // 0.1.14 change 8: away from the list, nothing moves
   if (before === was) return renderMore();
   act('metric-move', () => C.moveMetric(S.db, cur.id, before, new Date()), null);
 }
@@ -3509,7 +3529,7 @@ const AFTER_DROP_MS = 400; // a click this soon after a drop never opens task de
 function onPointerDown(e) {
   lastPointerType = e.pointerType || 'mouse';
   if (e.button === 2) return;
-  const chipEl = e.target.closest('.chip');
+  const chipEl = e.target.closest('.chip:not([data-pkcat])'); // 0.1.14 change 3: the picker's own category buttons aren't Tasks-tab chips
   if (chipEl) { chipDown(chipEl); return; }
   const md = e.target.closest('[data-mdrag]');
   if (md) { metricDragStart(e, md); return; } // MET-20: the ⋮⋮ handle in Edit metrics (Q11)
@@ -3547,6 +3567,9 @@ function startDrag() {
   const was = [neighbour(sw, 'previousElementSibling', sw), neighbour(sw, 'nextElementSibling', sw), sw.parentNode];
   sw.parentNode.insertBefore(ph, sw); sw.style.display = 'none';
   Object.assign(G, { clone: cl, ph, was, offX: G.g.x0 - r.left, offY: G.g.y0 - r.top, bucket: sw.closest('.bucket') || sw.parentNode, box: sw.parentNode, grpHit: null });
+  if (G.x == null) { G.x = G.g.x0; G.y = G.g.y0; }
+  const tick = () => { if (!G || !G.clone) return; const sp = edgeSpeed(G.y); if (sp) { scrollBy(0, sp); moveDrag(G.x, G.y); } G.raf = requestAnimationFrame(tick); };
+  G.raf = requestAnimationFrame(tick); // 0.1.14 bug 5: cards scroll the list near its edges too, like groups
   buzz(); // feedback that the drag has started
   try { sw.setPointerCapture(G.pid); } catch (err) { /* ignore */ }
 }
@@ -3559,11 +3582,16 @@ function moveDrag(x, y) {
   if (grp && G.bucket.contains(grp)) {
     if (S.device.collapsed[grp.dataset.grp]) { grp.classList.add('drop'); G.grpHit = grp; G.ph.style.display = 'none'; return; }
     box = grp;
-  } else box = el && G.bucket.contains(el) ? G.bucket : G.box; // off the list: keep the gap where it was going, like the old app
+  } else if (el && G.bucket.contains(el)) box = G.bucket;
+  else { // off the list: keep the gap where it was going, like the old app; but above or below the section it goes to the section's
+    // own top or bottom slot (0.1.14 bug 5: it stayed inside the open group it last passed, so the top slot was out of reach)
+    const br = G.bucket.getBoundingClientRect();
+    box = y < br.top || y > br.bottom ? G.bucket : G.box;
+  }
   G.box = box; G.ph.style.display = '';
   const inGroup = box !== G.bucket;
   const items = [...box.children].filter(c => c !== G.sw && c !== G.ph && dragItem(c, inGroup));
-  const next = items.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  let next = items.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
   if (next) { if (G.ph.nextElementSibling !== next) box.insertBefore(G.ph, next); return; }
   const last = items[items.length - 1];
   if (last) last.after(G.ph); else if (inGroup) box.querySelector(':scope > .gh').after(G.ph); else box.appendChild(G.ph);
@@ -3571,6 +3599,30 @@ function moveDrag(x, y) {
 // 0.1.13 change 1: drag a whole group by its header within its section (One-time, Daily, Recurring, Evergreen). Same feel as
 // cards (DRG-1): the mouse drags as soon as it moves, a finger after the ~0.4 s hold; a quick tap still opens / closes it.
 // A copy follows the pointer, a line shows where it lands (never inside another group), and the page scrolls near its edges.
+/** 0.1.14 bug 1: the bottom tab bar (and the timer bar) are position:fixed to the layout viewport. With the keyboard up, iOS
+ *  (most of all a home-screen app) pans the visual viewport to keep the field in view and can then draw those fixed-bottom bars
+ *  on top of the keyboard. So while a text field has the keyboard, body.kbd hides them (they would be behind the keyboard
+ *  anyway) and popups fit the visible area (--vvh / --vvt), keeping the focused field in sight. Keyboard = a typing field is
+ *  focused and either the visible area shrank (any phone) or the device has no hover (iOS reports no resize at all sometimes). */
+const KBD_FIELD = 'textarea, [contenteditable=""], [contenteditable="true"], input:not([type]), input[type="text"], input[type="number"], input[type="search"], input[type="email"], input[type="tel"], input[type="url"], input[type="password"]';
+function kbdSync() {
+  const a = document.activeElement, vv = window.visualViewport, b = document.body;
+  if (!b) return;
+  const typing = !!(a && a.matches && a.matches(KBD_FIELD) && !a.disabled && !a.readOnly);
+  const shrunk = !!vv && vv.height < innerHeight - 120;
+  const on = typing && (shrunk || (window.matchMedia && matchMedia('(hover: none)').matches));
+  b.classList.toggle('kbd', on);
+  if (on && vv) { b.style.setProperty('--vvh', vv.height + 'px'); b.style.setProperty('--vvt', vv.offsetTop + 'px'); }
+  else { b.style.removeProperty('--vvh'); b.style.removeProperty('--vvt'); }
+  const first = on && shrunk && kbdSeen !== a; // once per field as the keyboard comes up, so her own scrolling is never undone
+  kbdSeen = on && shrunk ? a : null;
+  if (first) {
+    const out = () => { const r = a.getBoundingClientRect(); return r.bottom > vv.offsetTop + vv.height - 8 ? r.bottom - (vv.offsetTop + vv.height) + 16 : r.top < vv.offsetTop ? r.top - vv.offsetTop - 16 : 0; };
+    if (out() && a.closest('.sheet')) a.scrollIntoView({ block: 'nearest' }); // inside a popup, its own list scrolls
+    const d = out(); if (d) scrollBy(0, d); // on the page (body.kbd leaves room below the last field)
+  }
+}
+let kbdSeen = null;
 let GG = null;
 function groupDown(e, head) {
   const grp = head.parentNode, mouse = lastPointerType === 'mouse';
@@ -3593,13 +3645,13 @@ function groupDragStart() {
   Object.assign(GG, { clone: cl, line, offX: GG.g.x0 - r.left, offY: GG.g.y0 - r.top });
   buzz();
   try { GG.head.setPointerCapture(GG.pid); } catch (err) { /* ignore */ }
-  const tick = () => { if (!GG || !GG.clone) return; const m = 60, h = innerHeight, sp = GG.y < m ? -Math.ceil((m - GG.y) / 4) : GG.y > h - m ? Math.ceil((GG.y - (h - m)) / 4) : 0; if (sp) { scrollBy(0, sp); groupDragMove(GG.x, GG.y); } GG.raf = requestAnimationFrame(tick); };
+  const tick = () => { if (!GG || !GG.clone) return; const sp = edgeSpeed(GG.y); if (sp) { scrollBy(0, sp); groupDragMove(GG.x, GG.y); } GG.raf = requestAnimationFrame(tick); };
   GG.raf = requestAnimationFrame(tick); // near the top or bottom edge the page scrolls, faster the closer the finger
 }
 function groupDragMove(x, y) {
   GG.clone.style.left = (x - GG.offX) + 'px'; GG.clone.style.top = (y - GG.offY) + 'px';
   const items = gItems(GG.bucket, GG.grp); // only the section's own top-level items: never inside a group
-  const next = items.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  let next = items.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
   if (next) { if (GG.line.nextElementSibling !== next) GG.bucket.insertBefore(GG.line, next); }
   else { const last = items[items.length - 1]; if (last && last.nextElementSibling !== GG.line) last.after(GG.line); }
 }
@@ -3615,19 +3667,20 @@ function groupGestureEnd() {
   cur.grp.style.display = '';
   return cur;
 }
-function groupPointerUp() {
+function groupPointerUp(e) {
   const action = C.gestureEnd(GG.g), dragged = !!GG.clone;
   let prev = null, next = null;
   if (dragged) { const items = gItems(GG.bucket, GG.grp), at = [...GG.bucket.children].indexOf(GG.line); prev = items.filter(c => [...GG.bucket.children].indexOf(c) < at).pop() || null; next = items.find(c => [...GG.bucket.children].indexOf(c) > at) || null; GG.line.remove(); }
   const cur = groupGestureEnd();
   if (!dragged || action !== 'drop') return; // a tap: the click handler opens / closes the group (TASK-38)
   dragJustEnded = Date.now();
+  if (outsideList(e, cur.bucket)) return refused(); // 0.1.14 change 8: away from its section (another section, a bar): nothing moves
   if (prev === cur.was[0] && next === cur.was[1]) return; // put back where it was
-  // dated one-time tasks always come first (DUE-2), so they don't take part in the group's number
-  const keyOf = el => (el.matches('.group') ? C.groupSortKey(S.db, el.dataset.grp, cur.type) : S.db.tasks[el.dataset.id].order);
-  const undated = el => !(cur.type === 'one-time' && el && el.matches('.sw[data-id]') && (S.db.tasks[el.dataset.id] || {}).dueDate);
-  const pk = prev && undated(prev) ? keyOf(prev) : null, nk = next && undated(next) ? keyOf(next) : null;
-  act('group-move', () => C.moveGroup(S.db, cur.key, cur.type, pk, nk, new Date()), 'Moved ' + cur.name);
+  const pr = itemRef(prev), nx = itemRef(next); // 0.1.14 change 7: One-time is in her own order, so dated tasks are neighbours like any
+  // 0.1.14 change 7: sorted "by due", nothing moves and her own order is left as it was; a toast says why (Use custom)
+  if (byDue(cur.type)) { toast(dueMsg(cur.type), { action: dueAction(cur.type) }); return; }
+  // 0.1.14 change 6: moving a group is a plain reorder: no toast
+  act('group-move', () => C.placeGroup(S.db, cur.key, cur.type, pr, nx, new Date(), tabView()), null);
 }
 function onPointerMove(e) {
   if (GG) return groupPointerMove(e);
@@ -3654,7 +3707,7 @@ function onPointerMove(e) {
 function onTouchMove(e) { if ((GG && GG.g.mode === 'drag') || MD || (G && G.g.mode === 'drag') || (PG && PG.g.mode === 'drag') || (TG && TG.drag)) e.preventDefault(); }
 function endGesture() {
   const cur = G; G = null;
-  clearTimeout(cur.timer);
+  clearTimeout(cur.timer); cancelAnimationFrame(cur.raf);
   if (cur.clone) cur.clone.remove();
   if (cur.ph) cur.ph.remove();
   cur.sw.style.display = '';
@@ -3674,12 +3727,30 @@ function onPointerUp(e) {
   const dropAt = action === 'drop' && G.clone ? placeholderTarget() : null;
   const cur = endGesture();
   const t = S.db.tasks[cur.id];
-  if (action === 'drop') { dragJustEnded = Date.now(); if (dropAt) doDrop(t, dropAt); return; }
+  if (action === 'drop') { // 0.1.14 change 8: released away from its own section, nothing moves and a toast says so
+    dragJustEnded = Date.now();
+    if (cur.clone && outsideList(e, cur.bucket)) return refused();
+    if (dropAt) doDrop(t, dropAt); return;
+  }
   if (action === 'tap') { if (Date.now() - dragJustEnded > AFTER_DROP_MS) openDetail(cur.id); return; } // TASK-28, MN-5, C10
   if (cur.sw.dataset.noswipe || cur.sw.dataset.resting) return;
   if (action === 'swipe-right') { buzz(); addToPlan(t); } // TASK-30
   if (action === 'swipe-left') { buzz(); togglePin(t); } // TASK-31
 }
+/** 0.1.14 change 8: a drop that can't be applied, so the item snaps back, always says why. Released outside the list it can
+ *  move in (another section, the header, the tab bar ...) with nothing changed: "Can't move it there". The list's own heading
+ *  (just above it) counts as inside. A drop back on its own spot is not a refusal and stays quiet. */
+function refused(msg, action) { toast(msg || 'Can\'t move it there', action ? { action } : undefined); }
+/** Released away from the list the item moves in: over the top bar or the tab bar, or outside the list's box (its heading and
+ *  a small margin count as inside), e.g. over another section. */
+function outsideList(e, box) {
+  if (!e || !box) return false;
+  const x = e.clientX, y = e.clientY, el = document.elementFromPoint(x, y);
+  if (el && el.closest('header, nav, #tbar')) return true;
+  const r = box.getBoundingClientRect(), head = box.previousElementSibling, top = head && head.matches('h4, .sortline') ? head.getBoundingClientRect().top : r.top;
+  return y < top - 8 || y > r.bottom + 24 || x < r.left - 24 || x > r.right + 24;
+}
+function refuseIfOutside(e, box) { if (outsideList(e, box)) refused(); }
 function clearMarks() { document.querySelectorAll('.drop,.drop-before,.drop-after').forEach(x => x.classList.remove('drop', 'drop-before', 'drop-after')); }
 // Where the gap is decides the drop: just after the item above it, or else just before the item below it.
 function placeholderTarget() {
@@ -3692,12 +3763,9 @@ function placeholderTarget() {
   const ref = prev || next, after = !!prev;
   if (!ref) return inGroup ? { kind: 'grp', name: box.dataset.gname } : null;
   let tid = ref.dataset.id;
-  if (ref.matches('.group') && !inGroup && !pinned) { // 0.1.13 change 1: next to a group that has its own place, the card goes between the two neighbours' numbers
-    const me = S.db.tasks[G.id], gr = S.db.groups['g:' + ref.dataset.grp];
-    if (gr && gr.orders && gr.orders[me.type] != null) {
-      const keyOf = el => (!el ? null : el.matches('.group') ? C.groupSortKey(S.db, el.dataset.grp, me.type) : S.db.tasks[el.dataset.id].order);
-      return { kind: 'key', v: [keyOf(prev), keyOf(next)] };
-    }
+  const me0 = S.db.tasks[G.id];
+  if (!inGroup && !pinned) { // 0.1.14 bug 5: at the top level a card goes between its two neighbours' own numbers, groups' places included
+    return { kind: 'key', type: me0.type, prev: itemRef(prev), next: itemRef(next) };
   }
   if (ref.matches('.group')) { // beside a group, not in it: next to its first or last member
     const me = S.db.tasks[G.id], k = ref.dataset.grp;
@@ -3709,12 +3777,43 @@ function placeholderTarget() {
   return { kind: 'row', t, after, pinned, group: pinned ? null : inGroup ? t.group : '' };
 }
 function doDrop(me, tgt) {
-  if (tgt.kind === 'grp') { act('group', () => C.setGroup(S.db, me.id, tgt.name, new Date()), 'Moved to group "' + tgt.name + '"'); return; }
-  if (tgt.kind === 'key') { act('move', () => C.update(S.db, 'tasks', me.id, { order: C.orderBetween(tgt.v[0], tgt.v[1]), group: '' }, new Date()), null); return; } // 0.1.13 change 1
+  // 0.1.14 change 6: a toast (with Undo) only when the card goes into or out of a group; a plain reorder shows none
+  const from = me.group || '', to = tgt.kind === 'grp' ? tgt.name : tgt.kind === 'key' ? '' : tgt.group === null ? from : (tgt.group || '');
+  const moved = C.groupKey(from) === C.groupKey(to) ? null : to ? 'Moved ' + me.name + ' to ' + to : 'Moved ' + me.name + ' out of ' + from;
+  if (tgt.kind === 'grp') { act('group', () => C.setGroup(S.db, me.id, tgt.name, new Date()), moved); return; }
+  if (!tgt.pinned && byDue(me.type)) { // 0.1.14 change 7: a section sorted "by due" keeps that order: her own order is left as it
+    // was (it shows again on "custom"); only a move into or out of a group is real. Recurring and One-time alike.
+    if (moved) act('group', () => C.setGroup(S.db, me.id, to, new Date()), moved); else toast(dueMsg(me.type), { action: dueAction(me.type) });
+    return;
+  }
+  if (tgt.kind === 'key') { act('move', () => C.placeTask(S.db, me.id, tgt.type, tgt.prev, tgt.next, new Date(), tabView()), moved); return; }
   act('move', () => {
     if (tgt.group !== null && C.groupKey(me.group) !== C.groupKey(tgt.group)) C.update(S.db, 'tasks', me.id, { group: tgt.group || '' }); // TASK-35
     C.reorder(S.db, me.id, tgt.t.id, tgt.after, tgt.pinned, new Date()); // writes the moved task only (TASK-36, no C11)
-  }, null);
+  }, moved);
+}
+// 0.1.14 bug 5 helpers. Recurring sorted "by due" keeps its due order, whatever is dragged.
+function itemRef(el) { return !el ? null : el.matches('.group') ? { group: el.dataset.grp } : { task: el.dataset.id }; }
+// TASK-17 / 0.1.14 change 7: the sort switch of Recurring and One-time, the same button. Isabella: the choice SYNCS, so it is a
+// field of the synced settings record (settings.recurSort / settings.oneSort; each field keeps its own rev, so the newer
+// choice wins and a copy without the field never resets it). Until she first taps it after the update, Recurring keeps this
+// device's old choice (dbeta.device) and One-time is "custom"; nothing is written at start-up, so no device overrides another.
+function sortKey(type) { return type === 'recurring' ? 'recurSort' : type === 'one-time' ? 'oneSort' : null; }
+function sortVal(type) { const k = sortKey(type), v = k && S.db.settings[k]; return v === 'due' || v === 'custom' ? v : type === 'recurring' ? (S.device.recurSort || 'due') : 'custom'; }
+function setSort(type, v) { if (sortVal(type) !== v || S.db.settings[sortKey(type)] !== v) act('sort', () => C.update(S.db, 'settings', 'settings', { [sortKey(type)]: v }, new Date()), null); }
+function sortBtn(type) { return '<button class="sortsw" data-act="sort" data-sort="' + type + '">↕️ ' + (sortVal(type) === 'due' ? 'by due' : 'custom') + '</button>'; }
+function sortOpts() { return { recurSort: sortVal('recurring'), oneSort: sortVal('one-time') }; }
+function tabView() { return { day: S.viewDay, opts: sortOpts() }; } // the Tasks tab as drawn, for a drop's neighbours
+function byDue(type) { return !!sortKey(type) && sortVal(type) === 'due'; }
+const dueMsg = type => 'Can\'t move here: ' + C.TYPE_LABEL[type] + ' is sorted by due'; // 0.1.14 change 8 wording
+const dueAction = type => ({ label: 'Use custom', fn: () => setSort(type, 'custom') });
+/** 0.1.14 bug 5: page scroll speed for a drag held near an edge. The zones start at the visible list's edges: below the sticky
+ *  top bar (about 140 px tall; the old 60 px zone sat inside it, so a held item could never scroll the list up) and above the
+ *  tab bar. Faster the deeper the finger. */
+function edgeSpeed(y) {
+  const hd = document.querySelector('header'), nv = document.querySelector('nav');
+  const top = (hd ? hd.getBoundingClientRect().bottom : 0) + 48, bot = (nv && nv.offsetParent !== null ? nv.getBoundingClientRect().top : innerHeight) - 48;
+  return y < top ? -Math.min(30, Math.ceil((top - y) / 3)) : y > bot ? Math.min(30, Math.ceil((y - bot) / 3)) : 0;
 }
 // chips: tap switches, long-press adds (TASK-4)
 let lp = null, lpFired = false;
@@ -3762,7 +3861,7 @@ function onClick(e) {
   const pt = t.closest('[data-ptab]'); if (pt && Date.now() - dragJustEnded < AFTER_DROP_MS) return; // MR-46: the click after a tab drop
   if (pt) { S.ptab = pt.dataset.ptab; closeInlineLog(); return renderPlan(); } // PLAN-3
   const hc0 = t.closest('[data-hcat]'); if (hc0) { S.hcat = hc0.dataset.hcat; return renderHistory(); } // HIST-5/6, before the Tasks chips' own handler
-  const chipEl = t.closest('.chip');
+  const chipEl = t.closest('.chip:not([data-pkcat])');
   if (chipEl) { clearTimeout(lp); if (lpFired) { lpFired = false; return; } chipAct(chipEl, e.ctrlKey || e.metaKey); return; }
   const nav = t.closest('#nav button');
   if (nav) {
@@ -3823,7 +3922,7 @@ function onClick(e) {
   if (a) {
     if (a.dataset.act === 'add') return openAdd();
     if (a.dataset.act === 'quick') return openQuickLog();
-    if (a.dataset.act === 'sort') { S.device.recurSort = S.device.recurSort === 'due' ? 'custom' : 'due'; saveDevice(); return renderTasksBody(); } // TASK-17
+    if (a.dataset.act === 'sort') { const ty = a.dataset.sort || 'recurring'; return setSort(ty, sortVal(ty) === 'due' ? 'custom' : 'due'); } // TASK-17; 0.1.14 change 7: One-time too, synced
   }
   const gs = t.closest('[data-gskip]'); if (gs) return groupMarks(gs.dataset.gskip, 'skip');
   const ghd = t.closest('[data-ghide]'); if (ghd) return groupMarks(ghd.dataset.ghide, 'hide');
@@ -3873,7 +3972,7 @@ function clearSelection() { const s = window.getSelection && window.getSelection
 function onContext(e) {
   if (e.target.closest('#pane-plan .ptab') && lastPointerType !== 'mouse') { e.preventDefault(); return; } // MR-46: a long-press on a tab is a hold
   const prw = e.target.closest('#planlist .prow'); if (prw) { e.preventDefault(); if (lastPointerType !== 'mouse' || PG) return; return planRowTap(prw); } // laptop: right-click a plan row; MR-34: a touch long-press is a hold, never a menu
-  const chipEl = e.target.closest('.chip'); if (chipEl) { e.preventDefault(); return; }
+  const chipEl = e.target.closest('.chip:not([data-pkcat])'); if (chipEl) { e.preventDefault(); return; }
   const sw = e.target.closest('.sw[data-id]');
   if (!sw) return;
   if (lastPointerType !== 'mouse' || G) { e.preventDefault(); return; } // a touch long-press is a drag, not a menu
@@ -3918,6 +4017,10 @@ async function boot() {
   document.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' && !e.target.closest('input,textarea,[contenteditable]')) clearSelection(); }, true);
   document.addEventListener('keydown', onStepKey);
   document.addEventListener('focusout', e => { const rn = e.target.closest && e.target.closest('[data-srenamein]'); if (rn) setTimeout(() => finishRename(rn), 0); });
+  // 0.1.14 bug 1: keyboard state, app-wide (see kbdSync)
+  document.addEventListener('focusin', kbdSync);
+  document.addEventListener('focusout', () => setTimeout(kbdSync, 60)); // focus moving to the next field keeps it on
+  if (window.visualViewport) { visualViewport.addEventListener('resize', kbdSync); visualViewport.addEventListener('scroll', kbdSync); }
   document.addEventListener('click', onClick);
   document.addEventListener('change', onChange);
   document.addEventListener('contextmenu', onContext);
@@ -3952,7 +4055,7 @@ async function boot() {
   if (bakOk) maybeBackup();
   swRegister().then(pushCheck);
   updateCheck(true); document.addEventListener('visibilitychange', () => { if (!document.hidden) updateCheck(false); }); // 0.1.11: the quiet "new version is ready" line
-  if (/^#smoke/.test(location.hash)) window.__smoke = { S, sync: () => SY, openSyncQuestion, render, doImport, openDetail, tick, timerTickUI, celebrate, drainPopups, toast }; // used only by the headless smoke check
+  if (/^#smoke/.test(location.hash)) window.__smoke = { S, sync: () => SY, openSyncQuestion, render, doImport, openDetail, tick, timerTickUI, celebrate, drainPopups, toast, save }; // used only by the headless smoke check
 }
 boot();
 })();

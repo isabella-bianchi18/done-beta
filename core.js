@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.13'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.14'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -648,10 +648,23 @@ function groupSortKey(db, key, type) {
   let m = Infinity; Object.values(db.tasks).forEach(t => { if (live(t) && t.type === type && groupKey(t.group) === key && t.order < m) m = t.order; });
   return m === Infinity ? 0 : m;
 }
+/** 0.1.14 bug 5 (a): where a group sits in its section as drawn. A group she dragged: its own place. One never dragged: its first
+ *  member that the section SHOWS (where it sits before any group is dragged). groupSortKey counts every member, also a pinned
+ *  one (drawn under Pinned), a finished one or one resting today, so once one group had its own place, a never-dragged group
+ *  could jump above it on such a hidden member's low number: the dropped group looked as if it snapped back down. */
+function shownGroupKey(db, it, type) {
+  const g = db.groups['g:' + it.key], o = g && live(g) && g.orders ? g.orders[type] : null;
+  if (o != null) return o;
+  return it.members && it.members.length ? Math.min(...it.members.map(x => x.task.order)) : groupSortKey(db, it.key, type);
+}
+function viewGroupKeys(db, type, viewDay, opts) {
+  const s = buildTasksView(db, { cats: [], types: [], archived: false }, '', viewDay, opts).sections.find(x => x.type === type);
+  return s ? s.groupKeys : {};
+}
 /** Drop a whole group between two neighbours of its section (their sort keys; null at an end). */
-function moveGroup(db, key, type, prevKey, nextKey, now) {
+function moveGroup(db, key, type, prevKey, nextKey, now, at) {
   const id = 'g:' + key, g = db.groups[id];
-  const v = orderBetween(prevKey, nextKey);
+  const v = at != null ? at : orderBetween(prevKey, nextKey);
   if (!g || !live(g)) { const name = (Object.values(db.tasks).find(t => live(t) && groupKey(t.group) === key) || {}).group || key; ensureGroup(db, name, now); }
   const cur = db.groups[id];
   return update(db, 'groups', id, { orders: Object.assign({}, cur.orders || {}, { [type]: v }) }, now);
@@ -763,7 +776,42 @@ function reorder(db, movedId, targetId, after, pinned, now) {
   if ((a && Math.abs(v - a[field]) < 1e-6) || (b && Math.abs(b[field] - v) < 1e-6)) { renumber(db, field, now); return reorder(db, movedId, targetId, after, pinned, now); }
   return update(db, 'tasks', movedId, { [field]: v }, now);
 }
-function renumber(db, field, now) { sortedBy(db, field).forEach((t, i) => update(db, 'tasks', t.id, { [field]: (i + 1) * 1000 }, now)); }
+function renumber(db, field, now) {
+  const list = sortedBy(db, field), slots = {};
+  // 0.1.14 bug 5: a dragged group's place (orders[type]) is on the same scale as task.order, so it is moved with the tasks:
+  // it keeps the same tasks below and above it (and the same order among groups in that gap)
+  if (field === 'order') Object.values(db.groups).forEach(g => {
+    if (!live(g) || !g.orders) return;
+    Object.keys(g.orders).forEach(type => { const o = g.orders[type]; if (o == null) return;
+      const n = list.filter(t => t.order < o).length, tie = list.some(t => t.order === o);
+      (slots[n + (tie ? 't' : 'g')] = slots[n + (tie ? 't' : 'g')] || []).push({ g, type, o, n, tie }); });
+  });
+  list.forEach((t, i) => update(db, 'tasks', t.id, { [field]: (i + 1) * 1000 }, now));
+  const changed = {};
+  Object.values(slots).forEach(s => s.sort((a, b) => a.o - b.o).forEach((x, j) => {
+    const v = x.tie ? (x.n + 1) * 1000 : x.n * 1000 + 1000 * (j + 1) / (s.length + 1); // tied with task n+1: tied again
+    const c = changed[x.g.id] = changed[x.g.id] || Object.assign({}, x.g.orders); c[x.type] = v;
+  }));
+  Object.keys(changed).forEach(id => update(db, 'groups', id, { orders: changed[id] }, now));
+}
+/** 0.1.14 bug 5: where an item of a Tasks-tab section sits on the shared order scale: a card its order, a group groupSortKey. */
+function itemKey(db, ref, type, gk) {
+  if (!ref) return null;
+  if (ref.group != null) return gk && gk[ref.group] != null ? gk[ref.group] : groupSortKey(db, ref.group, type);
+  return db.tasks[ref.task] ? db.tasks[ref.task].order : null;
+}
+// view = { day, opts }: the Tasks tab the drop was made on, so a never-dragged neighbour group counts where it is drawn
+function gapBetween(db, type, prev, next, now, view) { // the number between two neighbours; numbers too close together are spread first
+  const keys = () => { const gk = view ? viewGroupKeys(db, type, view.day, view.opts) : null; return [itemKey(db, prev, type, gk), itemKey(db, next, type, gk)]; };
+  let [a, b] = keys();
+  if (a != null && b != null && b - a < 1e-6) { renumber(db, 'order', now); [a, b] = keys(); }
+  return orderBetween(a, b);
+}
+/** 0.1.14 bug 5: drop a card at the top level of its section, between two neighbours ({task: id} or {group: key}; null at an end).
+ *  Placed by the neighbours' own numbers, groups included, so it lands exactly where it was dropped; it leaves any group. */
+function placeTask(db, id, type, prev, next, now, view) { return update(db, 'tasks', id, { order: gapBetween(db, type, prev, next, now, view), group: '' }, now); }
+/** The same for a whole group (0.1.13 change 1's moveGroup, with neighbours given as items). */
+function placeGroup(db, key, type, prev, next, now, view) { return moveGroup(db, key, type, null, null, now, gapBetween(db, type, prev, next, now, view)); }
 function setGroup(db, id, name, now) {
   const t = db.tasks[id], g = name ? ensureGroup(db, name, now) : '';
   const changes = { group: g };
@@ -1809,7 +1857,7 @@ function matchTask(t, F, q, ignore) {
 }
 function buildTasksView(db, F, query, viewDay, opts) {
   const q = String(query || '').trim().toLowerCase();
-  const recurSort = (opts && opts.recurSort) || 'due';
+  const recurSort = (opts && opts.recurSort) || 'due', oneSort = (opts && opts.oneSort) || 'custom'; // 0.1.14 change 7
   const all = Object.values(db.tasks).filter(live).map(t => ({ task: t, state: taskState(db, t, viewDay) }));
   const listable = all.filter(x => x.task.archived || !x.state.finished);
   const counts = { cats: {}, types: {}, archived: all.filter(x => x.task.archived).length };
@@ -1824,7 +1872,11 @@ function buildTasksView(db, F, query, viewDay, opts) {
   const byOrder = (a, b) => a.task.order - b.task.order;
   types.forEach(type => {
     let act = shown.filter(x => !x.task.pinned && x.task.type === type && x.state.active).sort(byOrder);
-    if (type === 'one-time') act.sort((a, b) => { // DUE-2: tasks with a due date first, soonest first
+    // 0.1.14 change 7 (Isabella): One-time has Recurring's sort switch. "custom" (the default) = her own order; "by due" = due
+    // dates first, soonest first (ties in her order), then the undated ones in her order; groups sit at their first member in
+    // that order, as in Recurring's "by due". The old fixed DUE-2 rule is gone; opts.dueFirst (the old rule exactly, groups'
+    // own places included) is used only by the one-time migration that writes that order down (migrateOneTimeOrder).
+    if (type === 'one-time' && (oneSort === 'due' || (opts && opts.dueFirst))) act.sort((a, b) => { // due dates first, soonest first
       const da = a.task.dueDate || '', db2 = b.task.dueDate || '';
       if (da && db2 && da !== db2) return da < db2 ? -1 : 1;
       if (!!da !== !!db2) return da ? -1 : 1;
@@ -1848,8 +1900,8 @@ function buildTasksView(db, F, query, viewDay, opts) {
     });
     // 0.1.13 change 1: once a group of this section has been dragged, groups take their own places among the loose tasks
     // (groupSortKey); dated one-time tasks still come first (DUE-2). Recurring "by due" keeps its own order.
-    if (!(type === 'recurring' && recurSort === 'due') && items.some(it => it.kind === 'group' && (db.groups['g:' + it.key] || {}).orders && db.groups['g:' + it.key].orders[type] != null)) {
-      const k = it => (it.kind === 'group' ? groupSortKey(db, it.key, type) : it.task.order), dated = it => (type === 'one-time' && it.kind === 'task' && it.task.dueDate ? 0 : 1);
+    if (!(type === 'recurring' && recurSort === 'due') && !(type === 'one-time' && oneSort === 'due') && items.some(it => it.kind === 'group' && (db.groups['g:' + it.key] || {}).orders && db.groups['g:' + it.key].orders[type] != null)) {
+      const k = it => (it.kind === 'group' ? shownGroupKey(db, it, type) : it.task.order), dated = it => (opts && opts.dueFirst && type === 'one-time' && it.kind === 'task' && it.task.dueDate ? 0 : 1);
       const idx = new Map(items.map((it, i) => [it, i]));
       items.sort((a, b) => dated(a) - dated(b) || (dated(a) === 0 ? idx.get(a) - idx.get(b) : k(a) - k(b) || idx.get(a) - idx.get(b)));
     }
@@ -1861,13 +1913,52 @@ function buildTasksView(db, F, query, viewDay, opts) {
       it.allHidden = mem.length > 0 && mem.every(x => x.state.hidden);
       it.memberIds = mem.map(x => x.task.id);
     });
-    const sec = { type, label: TYPE_LABEL[type], items, resting: null };
+    const sec = { type, label: TYPE_LABEL[type], items, resting: null, groupKeys: {} };
+    items.forEach(it => { if (it.kind === 'group') sec.groupKeys[it.key] = shownGroupKey(db, it, type); }); // 0.1.14 bug 5
     if (type === 'recurring' || type === 'daily') sec.resting = restList(shown.filter(x => !x.task.pinned && x.task.type === type && x.state.list), type === 'recurring' ? '💤 Recurring - Upcoming' : '💤 Daily - Upcoming');
     view.sections.push(sec);
   });
   const nt = shown.filter(x => !x.task.pinned && (x.task.type === 'one-time' || x.task.type === 'evergreen') && x.state.list && types.indexOf(x.task.type) >= 0);
   view.notToday = nt.length ? restList(nt, '🚫 Not Today') : null;
   return view;
+}
+/** 0.1.14 change 4: task ids in the Tasks tab's order (all filters off): Pinned, then each section's cards and groups (a group's
+ *  members together, where the group sits; 0.1.13 group places included), then that section's resting ones, then Not today.
+ *  Each entry: { id, pinned, group } (group = the key when the task is shown inside its group). Tasks the Tasks tab doesn't show
+ *  (finished one-time tasks, archived) aren't in it; a caller sorts those after, by order. */
+function tasksTabOrder(db, viewDay, opts) {
+  const v = buildTasksView(db, { cats: [], types: [], archived: false }, '', viewDay, opts), out = [];
+  v.pinned.forEach(x => out.push({ id: x.task.id, pinned: true, group: '' }));
+  v.sections.forEach(sec => {
+    sec.items.forEach(it => { if (it.kind === 'group') it.members.forEach(x => out.push({ id: x.task.id, pinned: false, group: it.key })); else out.push({ id: it.task.id, pinned: false, group: '' }); });
+    if (sec.resting) sec.resting.items.forEach(x => out.push({ id: x.task.id, pinned: false, group: '' }));
+  });
+  if (v.notToday) v.notToday.items.forEach(x => out.push({ id: x.task.id, pinned: false, group: '' }));
+  const seen = {}; return out.filter(e => (seen[e.id] ? false : (seen[e.id] = true)));
+}
+/** 0.1.14 change 7: once per data set, write down the One-time order she sees under the old DUE-2 rule (due dates first,
+ *  soonest first), so nothing moves when that rule goes. Every one-time card and group gets a number in that order; tasks
+ *  not shown (resting, pinned, finished, archived) keep their place relative to the shown ones. Deterministic: the same data
+ *  gives the same numbers on every device, and settings.oneTimeManual (synced) stops it running again. Returns true if run. */
+function migrateOneTimeOrder(db, viewDay, now) {
+  if (db.settings.oneTimeManual) return false;
+  const ones = Object.values(db.tasks).filter(t => live(t) && t.type === 'one-time');
+  if (ones.some(t => t.dueDate)) {
+    const sec = buildTasksView(db, { cats: [], types: [], archived: false }, '', viewDay, { dueFirst: true }).sections.find(s => s.type === 'one-time');
+    const want = {}, gWant = {};
+    (sec ? sec.items : []).forEach((it, i) => {
+      const base = (i + 1) * 1000;
+      if (it.kind === 'group') { gWant[it.key] = base; it.members.forEach((x, j) => { want[x.task.id] = base + j; }); } else want[it.task.id] = base;
+    });
+    // the rest, by the old rule's order, each right after the shown task before it
+    const old = ones.slice().sort((a, b) => { const da = a.dueDate || '', d2 = b.dueDate || ''; return da && d2 && da !== d2 ? (da < d2 ? -1 : 1) : !!da !== !!d2 ? (da ? -1 : 1) : a.order - b.order || (a.id < b.id ? -1 : 1); });
+    let cur = 0, k = 0;
+    old.forEach(t => { if (want[t.id] != null) { cur = want[t.id]; k = 0; } else want[t.id] = cur + 0.5 + 0.001 * k++; });
+    Object.keys(want).forEach(id => { if (db.tasks[id].order !== want[id]) update(db, 'tasks', id, { order: want[id] }, now); });
+    Object.keys(gWant).forEach(key => { const g = db.groups['g:' + key]; if (g && live(g) && g.orders && g.orders['one-time'] != null) update(db, 'groups', 'g:' + key, { orders: Object.assign({}, g.orders, { 'one-time': gWant[key] }) }, now); });
+  }
+  update(db, 'settings', 'settings', { oneTimeManual: true }, now);
+  return true;
 }
 function restList(items, label) {
   const key = x => (x.state.dueIn != null ? x.state.dueIn : 0);
@@ -2838,7 +2929,7 @@ const api = {
   groupKey, ensureGroup, groupInfo, groupsList,
   normTask, currentGoal, goalFor, withGoal, addTask, editTask, orderBetween, reorder, setGroup, sortedBy,
   pointsFor, hasPoints, makeEntry, contributions, valueOf, lifetimePoints, tasksDoneOn, index,
-  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, pickLine, rowGoalMet, groupSortKey, moveGroup, remFreq, remDefaultFreq, parseTaskList, addTasksFromList, sleepOn, sleepTask, wakeTask, sleepCap, oneTimeAsleep, recentValues, investedMinutes,
+  hasMark, doneOnDay, taskState, dueAtStart, stats, fmtValue, goalText, goalProgress, streak, lastInfo, lastLabel, pickLine, rowGoalMet, groupSortKey, moveGroup, tasksTabOrder, migrateOneTimeOrder, placeTask, placeGroup, renumber, remFreq, remDefaultFreq, parseTaskList, addTasksFromList, sleepOn, sleepTask, wakeTask, sleepCap, oneTimeAsleep, recentValues, investedMinutes,
   logTask, quickLog, setMark, dayChange, cleanNote, setEntryNote, editEntry, EDIT_REASONS, recentEntries,
   FACES, FACE_WORDS, metricsList, convertMetrics, addMetric, renameMetric, moveMetric, archiveMetric, unarchiveMetric, deleteMetric, metricsOn, ratingOf, setRating, clearRating, dayRatings,
   metricStats, faceOf, trend, metricMonth, pairsFor, pearson, strengthOf, linkSentence, strongestLinks,
