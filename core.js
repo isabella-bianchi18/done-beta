@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.15'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.16'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -878,7 +878,9 @@ function liveFromTimer(db, st, nowMs) {
   if (!st) return [];
   const day = dayFor(new Date(st.startedAt), db.settings.resetHour), at = iso(new Date(nowMs));
   const one = (taskId, sec, count, done) => ({ taskId, day, at, minutes: Math.floor(sec / 60), seconds: 0, count: count || 0, points: 0, done: done || 0, fin: 0, live: true });
-  const out = st.plan ? Object.keys(st.plan.items).map(id => { const it = planItem(st, id, nowMs); return one(id, it.sec, it.count, it.done); })
+  const out = st.plan ? Object.keys(st.plan.items).map(id => { const it = planItem(st, id, nowMs), tk = db.tasks[id];
+      const dn = it.done && logOnly(tk) ? logRuleDone(db, tk, day, tk.log === 'time' ? Math.floor(it.sec / 60) : (it.count || 0)) : it.done; // 0.1.16 change 4
+      return one(id, it.sec, it.count, dn); })
     : st.taskId ? [one(st.taskId, timerTotals(st, nowMs).workSec, 0, 0)] : [];
   return out.filter(c => live(db.tasks[c.taskId]) && (c.minutes > 0 || c.count > 0 || c.done > 0));
 }
@@ -1203,6 +1205,29 @@ function recentValues(db, task) { // quick-fill chips (LOG-5): newest distinct v
 function investedMinutes(db, task, viewDay) { return contributions(db, task.id, viewDay).reduce((s, c) => s + c.minutes, 0); }
 
 // ---------------------------------------------------------------- actions
+// ---------------------------------------------------------------- 0.1.16 change 4 (Isabella's Log / Finished! design, LOG-8, MR-18)
+// Daily and Recurring time or count tasks have one "Log" button (Evergreen keeps its own rules). A log counts as done for the
+// day (rests the task) unless the task has a DAY goal; then only once the day's total reaches the goal. No goal, or a week,
+// month or year goal: any log rests it. Existing entries are never changed (no migration).
+const logOnly = task => !!task && (task.type === 'daily' || task.type === 'recurring') && (task.log === 'time' || task.log === 'count');
+function logRuleDone(db, task, day, add) {
+  const g = goalFor(task, day);
+  if (!g || (g.period !== 'day' && g.period !== 'total')) return 1;
+  // a day goal counts today; a total goal (shortcut: not in her rules; treated like the plan row's rowGoalMet, all time) counts every entry
+  const cs = contributions(db, task.id, day, g.period === 'day' ? day : null).filter(c => !c.live);
+  return valueOf(task, cs) + Math.max(0, +add || 0) >= g.target ? 1 : 0;
+}
+// One-time time or count tasks have "Log" and "Finished!". With any goal, Finished! needs this entry to bring the task's total
+// (all time for a total goal, else the goal's period) to the goal. Returns null when it may finish, else { target, have, unit }.
+// exceptEntryId leaves out the entry being edited; the running timer's live work is left out (the caller passes it as `add`).
+function finishNeeds(db, task, day, add, exceptEntryId) {
+  if (!task || task.type !== 'one-time' || (task.log !== 'time' && task.log !== 'count')) return null;
+  const g = goalFor(task, day); if (!g || !(g.target > 0)) return null;
+  const from = g.period === 'total' ? null : periodStart(g.period, day, db.settings.weekStart);
+  const cs = contributions(db, task.id, day, from).filter(c => !c.live && (!exceptEntryId || c.entryId !== exceptEntryId));
+  const have = valueOf(task, cs) + Math.max(0, +add || 0);
+  return have >= g.target ? null : { target: g.target, have, unit: task.log === 'time' ? 'min' : (task.unit || 'units') };
+}
 function logTask(db, taskId, o, viewDay, now) {
   const task = db.tasks[taskId];
   const v = { minutes: Math.max(0, +o.minutes || 0), count: Math.max(0, +o.count || 0) };
@@ -1213,6 +1238,7 @@ function logTask(db, taskId, o, viewDay, now) {
     done = 1;
     if (task.type === 'one-time' && g && g.period === 'total' && o.finishGoal) fin = 1;
   }
+  else if (o.logRule && logOnly(task)) done = logRuleDone(db, task, viewDay, task.log === 'time' ? v.minutes : v.count); // 0.1.16 change 4: the one Log button (an explicit finish flag from other callers is kept)
   else if (task.type === 'one-time' && g && g.period === 'total') {
     const prior = valueOf(task, contributions(db, taskId, viewDay));
     const add = task.log === 'time' ? v.minutes : task.log === 'count' ? v.count : 1;
@@ -2558,8 +2584,10 @@ function timerAsksDone(task, st) { return !!task && (task.type !== 'evergreen' |
 function timerFinish(db, st, o, now) {
   o = o || {};
   const nowMs = +now, t = timerTotals(st, nowMs), task = st.taskId && live(db.tasks[st.taskId]) ? db.tasks[st.taskId] : null;
-  const done = task && timerAsksDone(task, st) && o.done ? 1 : 0;
   const count = task && task.log === 'count' ? Math.max(0, Math.floor(+o.count || 0)) : 0;
+  const lday = dayFor(new Date(st.startedAt), db.settings.resetHour);
+  const done = task && timerAsksDone(task, st) && o.done // 0.1.16 change 4: "Yes, done!" on a Daily/Recurring task counts by the Log rule (a day goal needs the day's total)
+    ? (logOnly(task) ? logRuleDone(db, task, lday, task.log === 'time' ? Math.floor(t.workSec / 60) : count) : 1) : 0;
   if (t.workSec < 1 && !done && !count && st.ptsOverride == null) return { ok: false, reason: 'empty', workSec: t.workSec };
   // Timer points 4 (Isabella, Dec 2, replaces PTS-7's carry for timers): what the screen shows is what she gets if she stops
   // then: whole rate points from this session's seconds, rounded down the same way for the screen and the save, no hidden carry
@@ -2681,6 +2709,10 @@ function planTimerFinish(db, st, now) {
     pomo: s.pomo ? s.pomo.work + '/' + s.pomo.brk : null, workSeconds: t.workSec, breakSeconds: s.pomo ? t.breakSec : null, points: 0, phases: timerPhases(s, nowMs) }, now);
   const out = rows.map(x => {
     // Timer points 4 (Isabella, Dec 2): each task saves exactly the "+N pts" its line showed (planItemPoints), no carried fractions
+    if (logOnly(x.task) && x.it.done) { // 0.1.16 change 4: a row she tapped "Log" on is done by the Log rule (Stop alone saves the time, MR-15)
+      const amt = x.task.log === 'time' ? Math.floor(x.it.sec / 60) : (x.it.count || 0);
+      x.it = Object.assign({}, x.it, { done: logRuleDone(db, x.task, day, amt) });
+    }
     const pts = planItemPoints(x.task, x.it);
     makeEntry(db, { kind: 'task', day, sessionId: sess.id, taskId: x.id, name: x.task.name, category: x.task.category, taskType: x.task.type,
       minutes: Math.floor(x.it.sec / 60) || null, seconds: x.it.sec % 60 || null, count: x.it.count || null, unit: x.it.count ? x.task.unit : null, points: pts, done: x.it.done, workedAt: x.it.firstMs != null ? iso(new Date(x.it.firstMs)) : null }, now);
@@ -2919,8 +2951,36 @@ function habitTracker(db, listId, from, to) {
   return { name: isToday ? "What's on today" : plan.name, from, to, months };
 }
 
+// ---------------------------------------------------------------- 0.1.16 change 1: "Delete all data and start over" (this device only)
+// Removes every one of this app's own entries on this device: localStorage keys starting "dbeta." (the data fallback, device
+// settings, the sync key, sync state and the tab-to-tab note) and IndexedDB databases starting "dbeta-" (the data and the sync
+// queue in its dirty list). Other apps on the same address keep theirs (the prefix is this app's alone).
+// KEPT (Isabella, 0.1.16 follow-up): the daily on-device backups (dbeta-backups). They never sync, nothing restores them except
+// her tap on Restore, and an empty app makes no new daily backup (backupDue), so the old ones aren't rotated out by empty copies.
+// The app files and service worker caches ("dbeta-cache-*" is Cache Storage, not IndexedDB) stay, so it still opens offline.
+// It makes no network request: env.stopSync() must cut sync off first. A database another tab holds open is deleted once that
+// tab lets go (the browser queues it ahead of any new open); the wait here is capped so the reload is never held up.
+const WIPE_LS = 'dbeta.', WIPE_IDB = 'dbeta-', WIPE_KEEP = [STORAGE.idbBackups];
+async function wipeLocal(env) { // env: { ls, idb, stopSync?, closeDbs?, afterLs?, waitMs? }
+  if (env.stopSync) env.stopSync();
+  if (env.closeDbs) env.closeDbs();
+  const lsKeys = () => { const k = []; for (let i = 0; i < env.ls.length; i++) { const n = env.ls.key(i); if (n && n.indexOf(WIPE_LS) === 0) k.push(n); } return k; };
+  const removed = lsKeys(); removed.forEach(n => env.ls.removeItem(n));
+  if (env.afterLs) env.afterLs(); // the sync key is gone now, so a tab told to stop here can't sync again after its reload
+  let names = [STORAGE.idbName];
+  if (env.idb && env.idb.databases) { try { (await env.idb.databases()).forEach(d => { if (d && d.name && d.name.indexOf(WIPE_IDB) === 0 && WIPE_KEEP.indexOf(d.name) < 0 && names.indexOf(d.name) < 0) names.push(d.name); }); } catch (e) { /* the known name is enough */ } }
+  const blocked = [];
+  if (env.idb) await Promise.all(names.map(n => new Promise(res => {
+    let r; try { r = env.idb.deleteDatabase(n); } catch (e) { return res(); }
+    const t = setTimeout(() => { blocked.push(n); res(); }, env.waitMs || 3000);
+    r.onsuccess = r.onerror = () => { clearTimeout(t); res(); };
+  })));
+  lsKeys().forEach(n => env.ls.removeItem(n)); // anything another tab wrote back while the databases went
+  return { ls: removed, idb: names, blocked };
+}
+
 const api = {
-  VERSION, APP_NAME, STORAGE, COLLS, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
+  VERSION, APP_NAME, STORAGE, wipeLocal, logOnly, logRuleDone, finishNeeds, COLLS, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
   esc, rid, iso, clone, looksLikeKey, redact, sortedJson, mergeRec, mergePlan, mergeRecords, dataCounts, syncCheck, sharedOf, setShared, mergeShared, validTz, tzDay, tzMoment, normTime, remindersDue, reminderLog, reminderDiagnostics, reminderMove, reminderOffPast, hashId, shardPath, shardFiles, fromShards, adoptRemote, startEpoch,
   dayKey, parseDay, addDays, daysBetween, weekday, weekStart, monthLead, weekLetters, periodStart, periodEnd, daysInMonth, dayFor, nextResetMoment, fromFakeZ, restoreViewDay,
   fmtDay, fmtMonthDay, pickerLabel, relDay, fmtMinutes, fmtSecs, pcts100, MONTH_LONG,

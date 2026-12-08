@@ -16,7 +16,7 @@ function loadDevice() {
 function storedDevice() { try { return JSON.parse(localStorage.getItem(C.STORAGE.lsDevice) || '{}') || {}; } catch (e) { return {}; } }
 // review B1: the running timer in storage is only ever written by timerSave, so a window holding an old copy
 // (another window started or stopped it) never overwrites it when it saves its other settings.
-function saveDevice() { try { localStorage.setItem(C.STORAGE.lsDevice, JSON.stringify(Object.assign({}, S.device, { timer: storedDevice().timer || null }))); } catch (e) { /* tiny; ignore */ } }
+function saveDevice() { if (WIPED) return; try { localStorage.setItem(C.STORAGE.lsDevice, JSON.stringify(Object.assign({}, S.device, { timer: storedDevice().timer || null }))); } catch (e) { /* tiny; ignore */ } }
 // ---------------------------------------------------------------- the sync key (K1): the only code that touches dbeta.secret.
 // It is never put in S.db, S.device, the page, a backup, an export or a log; the network layer asks for it through secretGet.
 function secretGet() { try { const v = JSON.parse(localStorage.getItem(C.STORAGE.lsSecret) || 'null'); return v && typeof v.key === 'string' ? v.key : ''; } catch (e) { return ''; } }
@@ -32,6 +32,7 @@ const S = {
   F: { cats: [], types: [], archived: false }, q: '', viewDay: '', expanded: {},
   saveError: '', detail: null, importPreview: null, openSteps: {}, backups: [], backupNote: '', restorePreview: null
 };
+let WIPED = false, syncAbort = null; // 0.1.16 change 1: once a reset starts nothing is saved or synced from this tab again (it reloads)
 const resetHour = () => S.db.settings.resetHour;
 const today = () => C.dayFor(new Date(), resetHour());
 
@@ -60,6 +61,7 @@ const Store = {
     });
   },
   write(rows, replaceAll) {
+    if (WIPED) return; // 0.1.16 change 1
     if (this.mode === 'ls') {
       try { localStorage.setItem(C.STORAGE.lsFallback, C.serialize(S.db)); saveOk(); } catch (e) { saveFailed(e); }
       return;
@@ -130,10 +132,11 @@ async function maybeBackup() { // BAK-1: once a day, at the first open after the
 }
 
 function save() {
+  if (WIPED) return;
   if (SY && Object.keys(S.db.meta.dirty).length) { syncKick('change'); renderSyncBits(); } // first, so a second tab's "changed" goes out once this write is stored; 0.1.11 change 15: "Syncing..." at once
   if (S.db._needFullSave) return saveAll(); Store.write([C.headerRow(S.db)].concat(C.takeUnsaved(S.db)));
 }
-function saveAll() { S.db._needFullSave = false; C.takeUnsaved(S.db); Store.write(C.allRows(S.db), true); }
+function saveAll() { if (WIPED) return; S.db._needFullSave = false; C.takeUnsaved(S.db); Store.write(C.allRows(S.db), true); }
 function saveOk() {
   if (S.saveError) { S.saveError = ''; renderBanners(); }
   if (S.syncTellPending) { S.syncTellPending = false; syncPost({ t: S.syncHolder ? 'reload' : 'changed' }); } // N8: the syncing tab sends it; the others show it
@@ -279,13 +282,17 @@ const SYNC_REPO_DEFAULT = 'isabella-bianchi18/done-beta-data';
 let SY = null; // the sync client while a key is saved here
 const syncSetUp = () => !!(secretGet() && S.device.syncRepo);
 function syncLoadState() { try { return JSON.parse(localStorage.getItem(C.STORAGE.lsSyncState) || 'null'); } catch (e) { return null; } }
-function syncSaveState(st) { try { localStorage.setItem(C.STORAGE.lsSyncState, JSON.stringify(st)); } catch (e) { /* small; the next sync reads again */ } }
+function syncSaveState(st) { if (WIPED) return; try { localStorage.setItem(C.STORAGE.lsSyncState, JSON.stringify(st)); } catch (e) { /* small; the next sync reads again */ } }
 function deviceGuess() { const u = navigator.userAgent || ''; return /iPhone|Android.+Mobile/.test(u) ? 'Phone' : /iPad|Android/.test(u) ? 'Tablet' : 'Laptop'; } // Q10
 function myDeviceName() { return (S.db && C.sharedOf(S.db).devices[S.device.deviceId]) || deviceGuess(); }
 function syncStart() {
   if (!syncSetUp() || !window.DoneSync) { SY = null; renderSyncBits(); return null; }
   SY = DoneSync.makeSync({
-    fetch: (u, i) => window.fetch(u, i), getKey: secretGet, repo: S.device.syncRepo, core: C, getDb: () => S.db,
+    fetch: (u, i) => { // 0.1.16 change 1: after a reset starts, no request leaves, and one already on its way is cancelled
+      if (WIPED) return Promise.reject(new TypeError('reset'));
+      if (!syncAbort) syncAbort = new AbortController();
+      return window.fetch(u, Object.assign({}, i, { signal: syncAbort.signal }));
+    }, getKey: secretGet, repo: S.device.syncRepo, core: C, getDb: () => S.db,
     deviceName: myDeviceName, loadState: syncLoadState, saveState: syncSaveState,
     hooks: { merged: onSyncMerged, question: openSyncQuestion, replace: syncReplace, changed: () => save(), status: onSyncStatus }
   });
@@ -511,16 +518,50 @@ function syncLogHtml() { // S7 (Isabella, Q4): the last 10 syncs on this device,
   return '<details class="sylog"><summary>' + (ok ? 'Last sync ' + esc(tm(ok.at)) + ' · sent ' + ok.sent + ' · received ' + ok.received : 'Recent syncs') + '</summary>' +
     log.map(e => '<div><span>' + esc(tm(e.at)) + '</span><span>' + esc(word[e.kind] || e.kind) + (e.kind === 'ok' ? ' · sent ' + e.sent + ' · received ' + e.received : '') + '</span></div>').join('') + '</details>';
 }
+// 0.1.16 change 2 (Isabella: "a person can just read that popup and know how to do it"): one action per step, GitHub's own
+// page and button names, the app's own labels (Sync key, Storage, Connect, the "✓ Synced" pill). Links open GitHub in a new tab.
+const ghLink = (href, name) => '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + name + '</a>';
+function syncGuideTop() {
+  return '<p class="tsum">Sync keeps this app the same on your phone and laptop. Your data is kept in a private place on GitHub that only you can open. It takes about 10 minutes, once.</p>' +
+    '<h4 class="sgh">1. A GitHub account</h4><ol class="steps"><li>If you don\'t have one, open ' + ghLink('https://github.com/signup', 'GitHub Sign up') + ' and make a free account.</li></ol>' +
+    '<h4 class="sgh">2. A private place for your data</h4><ol class="steps" start="2">' +
+      '<li>Open ' + ghLink('https://github.com/new', 'Create a new repository') + '.</li>' +
+      '<li>In <b>Repository name</b>, type a name, for example <b>done-data</b>.</li>' +
+      '<li>Choose <b>Private</b>. This matters: a public one could be read by anyone, and the app refuses it.</li>' +
+      '<li>Leave the rest as it is and tap <b>Create repository</b>.</li></ol>' +
+    '<h4 class="sgh">3. A sync key for that place only</h4><ol class="steps" start="6">' +
+      '<li>Open ' + ghLink('https://github.com/settings/personal-access-tokens/new', 'New fine-grained personal access token') + '. (Or: your picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → <b>Generate new token</b>.)</li>' +
+      '<li>In <b>Token name</b>, type something like <b>Done sync</b>.</li>' +
+      '<li>In <b>Expiration</b>, pick how long it works, for example 90 days. When it runs out, sync stops and this app shows "⚠ Sync stopped" with <b>Fix</b>: make a new key the same way, then Settings → Sync → <b>Change</b>. The app reminds you a week before.</li>' +
+      '<li>Under <b>Repository access</b>, choose <b>Only select repositories</b> and pick your data repository (only that one).</li>' +
+      '<li>Under <b>Permissions</b>, find <b>Contents</b> in the repository permissions (tap <b>Add permissions</b> if you see it) and set it to <b>Read and write</b>. GitHub adds Metadata: Read-only by itself. Give it nothing else.</li>' +
+      '<li>Tap <b>Generate token</b> at the bottom.</li></ol>' +
+    '<h4 class="sgh">4. Copy the key</h4><ol class="steps" start="12">' +
+      '<li>Copy the key GitHub shows (it starts with github_pat_). GitHub shows it only once. If you lose it, make a new one.</li></ol>' +
+    '<h4 class="sgh">5. Here in the app</h4><ol class="steps" start="13">' +
+      '<li>Paste the key into <b>Sync key</b> below.</li>' +
+      '<li>In <b>Storage</b>, type your GitHub name, a slash, and the repository name, for example <b>jane/done-data</b>. Change it if it already shows another name.</li>' +
+      '<li>Tap <b>Connect</b>. You\'ll see "✅ Connected", then a small "✓ Synced" at the top right of the screen. If this device has data and the storage is new, the app asks to upload it: tap <b>Upload</b>.</li></ol>';
+}
+function syncGuideEnd() {
+  return '<h4 class="sgh">6. Your other device</h4><ol class="steps" start="16">' +
+      '<li>Open the app on it from the same web address, then Settings → Sync → <b>Set up sync</b>.</li>' +
+      '<li>Paste the same key (or a second key made the same way, for the same repository), type the same <b>Storage</b>, and tap <b>Connect</b>. Your data comes over by itself.</li></ol>' +
+    '<h4 class="sgh">7. Keep it safe</h4><ul class="steps">' +
+      '<li>The key works like a password for your data. Never share it or post it anywhere.</li>' +
+      '<li>It can only reach that one repository, nothing else on your GitHub account.</li>' +
+      '<li>It\'s saved only on this device, never in backups or exports. Settings → Sync → <b>Forget key on this device</b> removes it here.</li>' +
+      '<li>To switch a key off everywhere, open ' + ghLink('https://github.com/settings/personal-access-tokens', 'Fine-grained tokens') + ' on GitHub, open the key and tap <b>Delete</b>.</li></ul>';
+}
 function openSyncSetup(change) { // SYNC-PREP 1.2, Q1: three steps; the second device only needs step 3
   const repo = S.device.syncRepo || SYNC_REPO_DEFAULT;
   openSheet('<h3>☁️ ' + (change ? 'Change the sync key' : 'Set up sync') + '</h3>' +
-    (change ? '' : '<ol class="steps"><li>Make a private storage place for your data on GitHub (one time only). <a href="https://github.com/new" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a></li>' +
-      '<li>Make a sync key that can only reach it: a fine-grained key for that one storage, with Contents: Read and write. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a></li>' +
-      '<li>Paste the key here. On your other device, you only do this step.</li></ol>') +
+    (change ? '' : syncGuideTop()) + // 0.1.16 change 2: the full how-to, steps 1-5
     '<label for="sy_key">Sync key</label><input id="sy_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key">' +
     '<div class="hint">Saved only on this device. Never in backups or exports.</div>' +
     '<label for="sy_repo">Storage</label><input id="sy_repo" autocapitalize="off" spellcheck="false" value="' + esc(repo) + '">' +
-    '<div id="sy_msg"></div><div class="btns"><button class="sec" data-syc="cancel">Cancel</button><button class="pri" data-syc="go">Connect</button></div>');
+    '<div id="sy_msg"></div><div class="btns"><button class="sec" data-syc="cancel">Cancel</button><button class="pri" data-syc="go">Connect</button></div>' +
+    (change ? '' : syncGuideEnd()));
   $('sheet').onclick = e => { const b = e.target.closest('[data-syc]'); if (!b) return; if (b.dataset.syc === 'cancel') return closeSheet(); syncConnect(); };
 }
 const CONNECT_FAIL = {
@@ -596,6 +637,7 @@ function openSyncQuestion(q) { // SYNC-6: nothing changes on either side until s
 // holding the 'dbeta-sync' lock. The others reload what it merged from storage when it tells them, and tell it when they
 // saved a change, so a stale tab never pushes old copies.
 function syncKick(why) {
+  if (WIPED) return;
   if (why === 'change' && SY) syncTellHolder(); // the other tabs hear of it once this write is stored
   if (!SY || !S.syncHolder) return;
   if (why === 'now') SY.syncNow().then(renderSyncBits);
@@ -605,7 +647,7 @@ function syncKick(why) {
 }
 function syncLoop() {
   clearTimeout(S.syncT);
-  if (!SY || !S.syncHolder || document.hidden) return;
+  if (WIPED || !SY || !S.syncHolder || document.hidden) return;
   S.syncT = setTimeout(async () => {
     try { if (SY) { await SY.check(); await SY.tick(); } } catch (e) { /* the client reports its own status */ }
     renderSyncBits(); syncLoop();
@@ -613,7 +655,7 @@ function syncLoop() {
 }
 // The tabs talk through a small localStorage entry: its 'storage' event reaches the other tabs on GitHub Pages and on
 // file:// alike (a BroadcastChannel doesn't connect file:// tabs, whose origins are opaque).
-function syncPost(m) { try { localStorage.setItem(C.STORAGE.lsSyncPing, JSON.stringify(Object.assign({ at: Date.now(), r: Math.random() }, m))); } catch (e) { /* no other tab hears it */ } }
+function syncPost(m) { if (WIPED && m.t !== 'wiped') return; try { localStorage.setItem(C.STORAGE.lsSyncPing, JSON.stringify(Object.assign({ at: Date.now(), r: Math.random() }, m))); } catch (e) { /* no other tab hears it */ } }
 const syncChan = { postMessage: syncPost };
 function syncTell(what) { if (S.syncHolder) syncPost({ t: 'reload', what }); }
 function syncTellHolder() { S.syncTellPending = true; } // sent once this tab's write has reached storage (saveOk)
@@ -1172,7 +1214,7 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
   const shown = k => tasks.filter(t => (k === 'pinned' ? !!pin[t.id] : t.type === k && !pin[t.id]) && (!cat || t.category === cat) && (!q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0));
   const SECS = (tasks.some(t => pin[t.id]) ? ['pinned'] : []).concat(C.TYPES), secName = k => (k === 'pinned' ? '📌 Pinned' : TYPE_ICON[k] + ' ' + C.TYPE_LABEL[k]);
   const rows = r => { let h = '', last = ''; r.forEach(t => { const g = gOf[t.id] || ''; if (g && g !== last) h += '<div class="pkgh">📁 ' + esc(t.group) + '</div>'; last = g; h += row(t); }); return h; }; // a group's tasks together, under its name
-  const cats = () => ['work', 'home', 'growth'].map(k => '<button type="button" class="chip c-' + k + (cat === k ? ' on' : '') + '" data-pkcat="' + k + '" aria-pressed="' + (cat === k) + '"><b>' + CAT_ICON[k] + ' ' + esc(C.CAT_LABEL[k]) + '</b></button>').join('');
+  const cats = () => C.CATS.map(k => /* 0.1.16 change 3: Growth, Home, Work, as on every other screen */ '<button type="button" class="chip c-' + k + (cat === k ? ' on' : '') + '" data-pkcat="' + k + '" aria-pressed="' + (cat === k) + '"><b>' + CAT_ICON[k] + ' ' + esc(C.CAT_LABEL[k]) + '</b></button>').join('');
   const row = t => '<button type="button" class="pkrow tint-' + t.category + (chosen.has(t.id) ? ' sel' : '') + '" data-pick="' + esc(t.id) + '" aria-pressed="' + chosen.has(t.id) + '">' +
     '<span class="pkn"><b>' + esc(t.name) + '</b><span>' + esc(info[t.id]) + '</span></span><span class="pkck" aria-hidden="true">' + (chosen.has(t.id) ? '✓' : '') + '</span></button>';
   const chips = () => C.TYPES.map(k => '<button type="button" class="pkchip" data-pksec="' + k + '"><i>' + TYPE_ICON[k] + '</i><b>' + esc(C.TYPE_LABEL[k]) + '</b><span>' + shown(k).length + '</span></button>').join('');
@@ -1401,7 +1443,7 @@ function timerTasks() { // TMR-2: sorted by type, showing type and category
   return Object.values(S.db.tasks).filter(t => C.live(t) && !t.archived && !(t.type === 'one-time' && C.taskState(S.db, t, today()).finished))
     .sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.name.localeCompare(b.name));
 }
-function timerSave(st) { S.device.timer = st || null; try { localStorage.setItem(C.STORAGE.lsDevice, JSON.stringify(S.device)); } catch (e) { /* tiny; ignore */ } }
+function timerSave(st) { S.device.timer = st || null; if (WIPED) return; try { localStorage.setItem(C.STORAGE.lsDevice, JSON.stringify(S.device)); } catch (e) { /* tiny; ignore */ } }
 /** review B1: take the timer as it is in storage (another window may have started, changed or stopped it). True when it differed. */
 function syncTimer() {
   const st = storedDevice().timer || null;
@@ -1692,9 +1734,17 @@ function openStopQuestions() { // TMR-7, TMR-8, TMR-17: a count, and "Mark … a
   openSheet(ask ? '<h3>Mark ' + esc(t.name) + ' as complete?</h3>' + worked + (count ? '<label>' + q + '</label>' + box : '') + '<div class="problems" id="tq_prob"></div>' +
       '<div class="btns"><button class="sec" data-tq="no">Not yet</button><button class="pri" data-tq="yes">Yes, done!</button></div>'
     : '<h3>' + q + '</h3>' + box + '<div class="problems" id="tq_prob"></div><div class="btns"><button class="sec" data-tq="none">None</button><button class="pri" data-tq="save">Save</button></div>');
+  const yGate = () => { // 0.1.16 change 4: a One-time task's "Yes, done!" needs its total (so far + this session, or the count entered) to reach the goal
+    const yb = document.querySelector('#sheet [data-tq="yes"]'); if (!yb) return;
+    const day = C.dayFor(new Date(st.startedAt), resetHour()), add = count ? Math.floor(+$('tq_n').value || 0) : Math.floor(C.timerTotals(st, Date.now()).workSec / 60);
+    const need = C.finishNeeds(S.db, t, day, add); yb.disabled = !!need;
+    let h = $('tq_finh'); if (!h) { h = document.createElement('div'); h.id = 'tq_finh'; h.className = 'hint finhint'; h.setAttribute('role', 'status'); yb.parentNode.parentNode.insertBefore(h, yb.parentNode); }
+    h.textContent = need ? finHint(need) : ''; h.hidden = !need;
+  };
+  if (ask) { $('sheet').oninput = yGate; yGate(); }
   $('sheet').onclick = e => {
-    if (fillCount(e, 'tq_n')) return;
-    const b = e.target.closest('[data-tq]'); if (!b) return;
+    if (fillCount(e, 'tq_n')) { if (ask) yGate(); return; }
+    const b = e.target.closest('[data-tq]'); if (!b || b.disabled) return;
     const k = b.dataset.tq, n = count ? Math.floor(+$('tq_n').value || 0) : 0;
     if (k === 'save' && !(n >= 1)) { $('tq_prob').textContent = 'Enter how many, or tap None'; return; }
     closeSheet(); finishTimer({ done: k === 'yes', count: k === 'none' ? 0 : n });
@@ -1747,6 +1797,7 @@ function timerTickUI() { // once a second: only the numbers change, unless a Pom
   if (st.plan) { // the current task's own clock and its goal line; Done appears once a time goal is reached (PTMR-4)
     const pc = $('ptm_cur'), now = Date.now(); if (pc) pc.textContent = C.fmtClock(C.planItem(st, st.plan.cur, now).sec);
     const pm = $('ptm_meta'); if (pm) pm.textContent = planCurMeta(st, now);
+    ptFinSync(st, now); // 0.1.16 change 4
   }
   const txt = timerClock(st);
   ['t_clock', 'tb_time'].forEach(id => { const el = $(id); if (el && el.textContent !== txt) el.textContent = txt; });
@@ -1824,8 +1875,19 @@ function planGoalRow(st, taskId, now) { // MR-20: the plan row (or today's row) 
   const r = v && v.rows.concat(v.also || []).find(x => x.taskId === taskId);
   return r && r.goal ? r : null;
 }
-function planDoneShown(st) { // MR-18 (replaces PTMR-4's wait): Done is always there; it finishes the task even below its goal
+function planDoneShown(st) { // MR-18: always there. 0.1.16 change 4: "Log" on Daily/Recurring/Evergreen rows; a One-time row's Done waits for its goal
   return !!S.db.tasks[st.plan.cur];
+}
+function ptFinNeed(st, t, now, addCount) { // 0.1.16 change 4: a One-time row: this session's work (or the count entered) plus the task's total so far
+  if (!t || t.type !== 'one-time' || (t.log !== 'time' && t.log !== 'count')) return null;
+  const it = C.planItem(st, t.id, now), day = C.dayFor(new Date(st.startedAt), resetHour());
+  return C.finishNeeds(S.db, t, day, t.log === 'time' ? Math.floor(it.sec / 60) : (it.count || 0) + (addCount || 0));
+}
+function ptFinSync(st, now) { // the One-time row's Done and its hint, kept current as the session's minutes grow
+  const t = S.db.tasks[st.plan.cur], b = document.querySelector('#pane-more [data-pt="done"]'), h = $('ptm_finh'); if (!b || !t || t.type !== 'one-time' || t.log !== 'time') return;
+  const need = ptFinNeed(st, t, now);
+  if (b.disabled !== !!need) b.disabled = !!need;
+  if (h) { const s = need ? finHint(need) : ''; if (h.textContent !== s) h.textContent = s; h.hidden = !need; }
 }
 function planItemLine(t, it) { // PTMR-6: time, count, points and ✓ for a row of the on-deck list
   const parts = [];
@@ -1850,11 +1912,11 @@ function renderPlanTimer(p, st, head) {
     (ph && !ph.ended ? '<button class="sec" data-sw="skip">' + (work ? '⏭ Skip to Break' : '⏭ Skip Break') + '</button>' : '') +
     '<button class="tstop" data-sw="stop">⏹ Stop</button></div></div>';
   if (cur) {
-    const it = C.planItem(st, cur.id, now), done = planDoneShown(st, now);
+    const it = C.planItem(st, cur.id, now), done = planDoneShown(st, now), logBtn = C.logOnly(cur) || (cur.type === 'evergreen' && cur.log !== 'done'), fin = cur.log === 'time' ? ptFinNeed(st, cur, now) : null; // 0.1.16 change 4 (a count row is checked in its "How many?" popup)
     h += '<div class="ptcur"><div class="pt-name"><span class="dot cat-' + cur.category + '"></span>' + esc(cur.name) + '</div>' +
       '<div class="pt-clock" id="ptm_cur">' + C.fmtClock(it.sec) + '</div><div class="pt-meta" id="ptm_meta">' + esc(planCurMeta(st, now)) + '</div>' +
       /* Isabella (Dec 2): no − / + on a plan session's points; the number is in the line above */
-      '<div class="btns">' + (done ? '<button class="pri" data-pt="done">✅ Done</button>' : '') + (P.queue.length > 1 ? '<button class="sec" data-pt="skip">⏭ Skip</button>' : '') + '</div></div>';
+      '<div class="hint finhint" id="ptm_finh" role="status"' + (fin ? '>' + esc(finHint(fin)) : ' hidden>') + '</div><div class="btns">' + (done && logBtn ? '<button class="pri" data-pt="done">Log</button>' : '') + (done && !logBtn ? '<button class="pri" data-pt="done"' + (fin ? ' disabled' : '') + '>✅ Done</button>' : '') + (P.queue.length > 1 ? '<button class="sec" data-pt="skip">⏭ Skip</button>' : '') + '</div></div>';
     S.ptDone = done;
   }
   const deck = P.queue.slice(1), fin = P.order.filter(id => P.items[id] && P.items[id].done && !P.queue.includes(id)); // MR-20: a task back On deck is not listed as finished
@@ -1886,13 +1948,20 @@ function planTimerAction(k, id) {
     const again = pr ? pr.current + 1 < pr.goal.target : !!g && g.current + 1 < g.target;
     const s2 = C.planTimerDone(st2, now2, n, again); celebrate(); timerSave(s2); if (!s2.plan.cur) return finishTimer({}); render();
   };
+  if (t && t.log === 'time' && ptFinNeed(st, t, now)) return; // 0.1.16 change 4: a One-time row below its goal (the button is disabled too)
   if (!t || t.log !== 'count') return doneWith(0);
+  const lgOnly = C.logOnly(t) || t.type === 'evergreen';
   openSheet('<h3>How many ' + esc(t.unit || 'units') + ' did you complete on ' + esc(t.name) + '?</h3>' + countChips(t) + '<input id="ptm_n" type="number" min="1" inputmode="numeric">' + // PTMR-5: a number is required; A6: quick amounts
-    '<div class="problems" id="ptm_prob"></div><div class="btns"><button class="sec" data-pn="cancel">Cancel</button><button class="pri" data-pn="save">Done</button></div>');
+    '<div class="problems" id="ptm_prob"></div><div class="hint finhint" id="ptm_cfinh" role="status" hidden></div><div class="btns"><button class="sec" data-pn="cancel">Cancel</button><button class="pri" data-pn="save">' + (lgOnly ? 'Log' : 'Done') + '</button></div>');
+  const cGate = () => { // 0.1.16 change 4: a One-time row's Done needs the task's total (so far + this session + what she enters) to reach the goal
+    const need = ptFinNeed(S.device.timer || st, t, Date.now(), Math.floor(+$('ptm_n').value || 0)), sb = document.querySelector('#sheet [data-pn="save"]'), h = $('ptm_cfinh');
+    if (sb) sb.disabled = !!need; if (h) { h.textContent = need ? finHint(need) : ''; h.hidden = !need; }
+  };
+  $('sheet').oninput = cGate; cGate();
   $('ptm_n').focus();
   $('sheet').onclick = e => {
-    if (fillCount(e, 'ptm_n')) return;
-    const b = e.target.closest('[data-pn]'); if (!b) return;
+    if (fillCount(e, 'ptm_n')) return cGate();
+    const b = e.target.closest('[data-pn]'); if (!b || b.disabled) return;
     if (b.dataset.pn === 'cancel') return closeSheet();
     const n = Math.floor(+$('ptm_n').value || 0);
     if (!(n >= 1)) { $('ptm_prob').textContent = 'Enter how many'; return; }
@@ -2215,7 +2284,7 @@ function openEntryEdit(entryId, after) {
   const e = S.db.entries[entryId]; if (!e || !C.live(e)) return;
   const t = e.taskId ? S.db.tasks[e.taskId] : null, td = today(), at = new Date(e.at), p2 = n => String(n).padStart(2, '0'), bonus = e.kind === 'bonus';
   const isTime = !bonus && (C.entrySeconds(e) > 0 || e.kind === 'timer' || !!e.sessionId || (t && t.log === 'time')), isCount = !bonus && (e.count != null || (t && t.log === 'count'));
-  const canFin = !bonus && (!!e.sessionId || (e.kind === 'task' && t && t.log !== 'done'));
+  const canFin = !bonus && (!!e.sessionId || (e.kind === 'task' && t && t.log !== 'done')) && !(t && t.log !== 'done' && t.type !== 'one-time'); // 0.1.16 change 4: no Log/Finished! choice for Daily, Recurring and Evergreen
   // W3-A1: a task's fixed points come with a finished entry only (TMR-9); "set by you" only when she typed the points
   const autoOf = (m, c, f) => (!t ? null : t.points && t.points.mode === 'fixed' ? (f ? C.pointsFor(t, {}) : 0) : C.pointsFor(t, { minutes: m, count: c }));
   let typed = !!e.ptsSet, follow = t && !typed && (e.points || 0) === autoOf(e.minutes || 0, e.count || 0, e.done);
@@ -2237,25 +2306,34 @@ function openEntryEdit(entryId, after) {
   else if (!bonus) h += '<label>Date and time</label><div class="inl hwhen"><input id="ee_day" type="date" max="' + td + '" value="' + esc(e.day) + '"><input id="ee_time" type="time" value="' + tIn + '"></div><div class="hint" id="ee_night"></div>';
   if (isTime) h += '<div class="tlens">' + lenStepper('ee_min', 'Minutes', Math.floor(C.entrySeconds(e) / 60), 0, 'minutes') + lenStepper('ee_sec', 'Seconds', C.entrySeconds(e) % 60, 0, 'seconds') + '</div>';
   if (isCount) h += lenStepper('ee_cnt', 'Amount (' + (e.unit || (t && t.unit) || 'count') + ')', e.count || 0, 0, e.unit || 'count');
-  if (canFin) h += '<div class="tseg" id="ee_fin"><button type="button" data-eefin="0"' + (e.done ? '' : ' class="on"') + '>Worked on it</button><button type="button" data-eefin="1"' + (e.done ? ' class="on"' : '') + '>Finished! 🎉</button></div>'; // Q6
+  if (canFin) h += '<div class="tseg" id="ee_fin"><button type="button" data-eefin="0"' + (e.done ? '' : ' class="on"') + '>Log</button><button type="button" data-eefin="1"' + (e.done ? ' class="on"' : '') + '>Finished! 🎉</button></div><div class="hint finhint" id="ee_finh" role="status" hidden></div>'; // Q6; 0.1.16 change 4: "Log" (was Worked on it) and the hint
   h += '<div class="tptsset ptsnote">' + lenStepper('ee_pts', 'Points', e.points || 0, 0, 'points') + '<span class="hint" id="ee_auto"></span></div>'; // 0.1.11 change 2: the message has its own line, so the box never shrinks
   if (!bonus) h += '<label>Note</label><input id="ee_note" class="tfield" maxlength="200" placeholder="e.g. finished chapter 3" value="' + esc(e.note || '') + '">';
   h += '<div class="problems" id="ee_err"></div><div class="btns"><button class="sec danger" data-ee="del">🗑 Delete</button><button class="sec" data-ee="cancel">Cancel</button><button class="pri" data-ee="save">Save</button></div>';
   openSheet(h, after || null); S.detail = null; // nothing redraws task detail over the popup; `after` brings it back
   const val = id => { const el = $(id); return el ? el.value : undefined; };
-  let fin = e.done ? 1 : 0, cat = e.category;
+  let fin = e.done ? 1 : 0, cat = e.category, finTouched = false;
   const refresh = () => { // Q4: points follow the amount until she types her own; Q5: say what an early-morning time means
     const m = (+val('ee_min') || 0) + Math.floor((+val('ee_sec') || 0) / 60), c = +val('ee_cnt') || 0, a = autoOf(m, c, fin);
     if (follow && a != null && $('ee_pts')) $('ee_pts').value = a;
     if ($('ee_auto')) $('ee_auto').textContent = a == null ? '' : follow ? '= ' + a + ' points' : typed ? 'set by you (' + a + ' by the task)' : ''; // W3-A1
     const tm = /^(\d{1,2}):/.exec(val('ee_time') || ''), nb = $('ee_night');
     if (nb) nb.textContent = tm && +tm[1] < resetHour() ? 'Before ' + (resetHour() === 0 ? 'midnight' : resetHour() + ' AM') + ': counts as the night after ' + C.fmtDay(val('ee_day') || e.day, td) : '';
+    // 0.1.16 change 4: a One-time entry's Finished! needs the task's total (its other entries plus this one) to reach the goal.
+    // An entry already saved as finished keeps that until she changes the toggle herself (no migration).
+    const fb = $('sheet').querySelector('[data-eefin="1"]');
+    if (fb && t) {
+      const need = C.finishNeeds(S.db, t, val('ee_day') || e.day, t.log === 'time' ? m : c, entryId), keepOld = !!e.done && !finTouched;
+      fb.disabled = !!need && !keepOld;
+      if (fb.disabled && fin === 1) { fin = 0; $('sheet').querySelectorAll('[data-eefin]').forEach(x => x.classList.toggle('on', x.dataset.eefin === '0')); }
+      const fh = $('ee_finh'); if (fh) { fh.textContent = fb.disabled ? finHint(need) : ''; fh.hidden = !fb.disabled; }
+    }
   };
   bindSteppers($('sheet'), { ee_min: refresh, ee_sec: refresh, ee_cnt: refresh, ee_pts: () => { follow = false; typed = true; refresh(); } });
   $('sheet').oninput = ev => { if (ev.target.id === 'ee_pts') { follow = false; typed = true; } refresh(); };
   refresh();
   $('sheet').onclick = ev => {
-    const fb = ev.target.closest('[data-eefin]'); if (fb) { fin = +fb.dataset.eefin; $('sheet').querySelectorAll('[data-eefin]').forEach(x => x.classList.toggle('on', x === fb)); refresh(); return; } // W3-A1: Finished brings a fixed task's points
+    const fb = ev.target.closest('[data-eefin]'); if (fb) { if (fb.disabled) return; finTouched = true; fin = +fb.dataset.eefin; $('sheet').querySelectorAll('[data-eefin]').forEach(x => x.classList.toggle('on', x === fb)); refresh(); return; } // W3-A1: Finished brings a fixed task's points
     const cb = ev.target.closest('[data-eecat] [data-v]'); if (cb) { cat = cb.dataset.v; $('sheet').querySelectorAll('[data-eecat] [data-v]').forEach(x => x.classList.toggle('on', x === cb)); return; }
     const b = ev.target.closest('[data-ee]'); if (!b) return;
     const k = b.dataset.ee, now = new Date();
@@ -2301,7 +2379,9 @@ function openSessionSheet(sid) {
     save(); closeSheet(); toast('✏️ Session updated', { undo: () => doUndo(out.tx) });
   };
 }
-function singleAction(t) { const g = C.currentGoal(t); return t.type === 'evergreen' || (t.type === 'one-time' && g && g.period === 'total'); }
+// 0.1.16 change 4: "Reach 300 pages to finish" (the real goal and unit), under a One-time task's Finished!
+const finHint = n => 'Reach ' + (n.unit === 'min' ? (n.target < 60 ? n.target + ' min' : C.fmtMinutes(n.target)) : n.target + ' ' + n.unit) + ' to finish';
+function singleAction(t) { return t.type === 'evergreen' || C.logOnly(t); } // 0.1.16 change 4: Daily, Recurring and Evergreen have one "Log" button
 // The log form opens inside the task's card (old app style). Tapping the ✓ again closes it.
 let inlineLog = null;
 function closeInlineLog() {
@@ -2329,10 +2409,9 @@ function openLogSheet(t) {
   else if (t.points.mode === 'rate') f += '<div class="hint" id="l_prev"></div>';
   f += '<label>Note (optional)</label><input id="l_note" maxlength="200" placeholder="e.g. finished chapter 3">'; // NOTE-1
   const btns = t.log === 'done' ? '<button class="sec" data-l="cancel">Cancel</button><button class="pri" data-l="done">Done</button>'
-    : single && t.type === 'one-time' ? '<button class="sec" data-l="cancel">Cancel</button><button class="sec" data-l="log">Log</button><button class="pri" data-l="fingoal"><span class="nowrap">Finished! 🎉</span></button>'
-    : single ? '<button class="sec" data-l="cancel">Cancel</button><button class="pri" data-l="log">Log</button>'
-      : '<button class="sec" data-l="work">Worked on it</button><button class="pri" data-l="fin"><span class="nowrap">Finished! 🎉</span></button>';
-  const body = f + '<div class="hint">Will be recorded on: ' + esc(C.fmtDay(S.viewDay, today())) + '</div><div class="btns">' + btns + '</div>';
+    : single ? '<button class="sec" data-l="cancel">Cancel</button><button class="pri" data-l="log">Log</button>' // Daily, Recurring, Evergreen
+      : '<button class="sec" data-l="work">Log</button><button class="pri" data-l="fin"><span class="nowrap">Finished! 🎉</span></button>'; // One-time: Log never finishes it
+  const body = f + '<div class="hint">Will be recorded on: ' + esc(C.fmtDay(S.viewDay, today())) + '</div><div class="hint finhint" id="l_finh" role="status" hidden></div><div class="btns">' + btns + '</div>';
   const sh = openInlineLog(t, body);
   const closeSheet = closeInlineLog; // the handlers below close whichever form is open
   const vals = () => ({ minutes: isTime ? (+($('l_h') && $('l_h').value) || 0) * 60 + (+($('l_m') && $('l_m').value) || 0) : 0, count: isCount ? +$('l_n').value || 0 : 0, points: $('l_p') && $('l_p').value !== '' ? +$('l_p').value : null, note: $('l_note') ? $('l_note').value : '' });
@@ -2340,22 +2419,25 @@ function openLogSheet(t) {
     const v = vals();
     if ($('l_prev')) $('l_prev').textContent = '= ' + C.pointsFor(t, v) + ' points'; // LOG-7
     sh.querySelectorAll('[data-l="done"],[data-l="log"],[data-l="work"],[data-l="fin"],[data-l="fingoal"]').forEach(b => { b.disabled = isCount && !(v.count >= 1); }); // LOG-4
-    const w = sh.querySelector('[data-l="work"]'); if (w && isTime && !(v.minutes > 0)) w.disabled = true; // review: "Worked on it" needs a time
-    const lg = sh.querySelector('[data-l="log"]'); if (lg && isTime && t.type === 'one-time' && !(v.minutes > 0)) lg.disabled = true; // the same for a one-time total goal's "Log"
+    const w = sh.querySelector('[data-l="work"]'); if (w && isTime && !(v.minutes > 0)) w.disabled = true; // a One-time "Log" needs a time
+    const lg = sh.querySelector('[data-l="log"]'), dg = C.goalFor(t, S.viewDay); if (lg && isTime && C.logOnly(t) && dg && dg.period === 'day' && !(v.minutes > 0)) lg.disabled = true; // a day goal counts minutes
+    const fb = sh.querySelector('[data-l="fin"]'), need = fb ? C.finishNeeds(S.db, t, S.viewDay, isTime ? v.minutes : v.count) : null; // One-time Finished! only once this entry reaches the goal
+    if (fb && need) fb.disabled = true;
+    const fh = sh.querySelector('#l_finh'); if (fh) { fh.textContent = need ? finHint(need) : ''; fh.hidden = !need; }
   };
   sh.oninput = refresh; refresh();
   sh.onclick = e => {
     const q = e.target.closest('[data-qf]');
     if (q) { // LOG-6
       const n = +q.dataset.qf;
-      if (single) { const note = $('l_note') ? $('l_note').value : ''; closeSheet(); logIt(t, isTime ? { minutes: n, finish: true, note } : { count: n, finish: true, note }); return; }
+      if (single) { const note = $('l_note') ? $('l_note').value : ''; closeSheet(); logIt(t, isTime ? { minutes: n, finish: true, logRule: true, note } : { count: n, finish: true, logRule: true, note }); return; }
       if (isTime) { $('l_h').value = Math.floor(n / 60) || ''; $('l_m').value = n % 60 || ''; } else $('l_n').value = n;
       refresh(); return;
     }
     const b = e.target.closest('[data-l]'); if (!b || b.disabled) return;
     if (b.dataset.l === 'cancel') { closeSheet(); return; }
     const v = vals(); closeSheet();
-    logIt(t, Object.assign(v, { finish: b.dataset.l !== 'work', finishGoal: b.dataset.l === 'fingoal' }));
+    logIt(t, Object.assign(v, { finish: b.dataset.l !== 'work', finishGoal: b.dataset.l === 'fin', logRule: b.dataset.l === 'log' })); // 0.1.16 change 4
   };
 }
 
@@ -2911,7 +2993,8 @@ function renderSettings(p) {
       : S.backups.length ? S.backups.map(b => '<div class="drow"><div><b>' + esc(C.fmtDay(b.day, today())) + '</b><span>' + (b.reason ? 'Before ' + (b.reason === 'import' ? 'an import' : b.reason === 'sync' ? 'sync' : 'a restore') + ' · ' : '') + plural(b.tasks, 'task') + ' · ' + b.entries + (b.entries === 1 ? ' entry' : ' entries') + '</span></div><button class="opt" data-bak="' + esc(b.id) + '">Restore</button></div>').join('')
         : '<div class="hint">No backups yet.</div>') + '<div id="s_rest"></div></div>' +
     '<div class="fcard"><div class="hint">Storage: ' + (Store.mode === 'idb' ? 'this device (IndexedDB)' : Store.mode === 'ls' ? 'this device (fallback storage, smaller)' : 'not saving') + '</div><div class="hint">' + esc(C.APP_NAME) + ' version ' + esc(C.VERSION) + '</div>' +
-      '<div id="upd_box">' + updReadyHtml() + '</div><div class="updrow"><button class="sec" data-upd="now">Update now</button><span class="hint" id="upd_note" role="status">' + esc(S.updNote || '') + '</span></div></div>'; // 0.1.11 change 1
+      '<div id="upd_box">' + updReadyHtml() + '</div><div class="updrow"><button class="sec" data-upd="now">Update now</button><span class="hint" id="upd_note" role="status">' + esc(S.updNote || '') + '</span></div></div>' + // 0.1.11 change 1
+    '<div class="fcard" id="rs_card"><b>Start over</b><div class="hint">Deletes your data on this device and turns off sync here. The daily backups stay. Your other devices and the synced copy aren\'t touched.</div><button class="sec wide danger" data-reset="1">🗑️ Delete all data and start over</button></div>'; // 0.1.16 change 1
   p.innerHTML = h;
   showImportPreview();
 }
@@ -3374,6 +3457,60 @@ function openHabitReport(m) { // like openReport: a new tab with Print; a file w
   else toast('📄 Habit tracker opened in a new tab');
   setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
+// ---------------------------------------------------------------- 0.1.16 change 1: "Delete all data and start over" (Isabella:
+// this device only; sync off here; the synced copy and her other devices are never touched; no request to GitHub at all)
+function openReset(saved) {
+  const n = Object.values(S.db.tasks).filter(C.live).length, m = C.topLevelEntries(S.db).length, sy = syncSetUp();
+  if (!saved) {
+    openSheet('<h3>Delete all data and start over?</h3>' +
+      '<p class="tsum">This deletes everything in the app on this device: your tasks, history, plans and settings. Reminders stop on this device. The app starts again empty.</p>' +
+      '<p class="tsum">The daily backups kept on this device stay, so you can restore one later in Settings → Backups.</p>' +
+      (sy ? '<p class="tsum">Sync is turned off on this device. Your other devices and the synced copy on GitHub are not touched.</p>' : '<p class="tsum">Nothing on your other devices or on GitHub is touched.</p>') +
+      '<button class="sec wide" data-rs="backup">💾 Save a backup first</button><button class="sec wide danger" data-rs="nobackup">Delete without backup</button>' +
+      '<div class="btns"><button class="pri" data-rs="cancel">Cancel</button></div>');
+  } else {
+    openSheet('<h3>Delete everything on this device?</h3>' +
+      (saved === 'backup' ? '<p class="tsum">💾 Your backup is saved. You can import it again from Settings, here or on another device.</p>' : '') +
+      '<ul class="rslist"><li>Deletes ' + plural(n, 'task') + ', ' + m + (m === 1 ? ' entry' : ' entries') + ' and everything else in the app on this device.</li>' +
+      '<li>Stops reminders on this device.</li>' +
+      (sy ? '<li>Turns off sync on this device and forgets the sync key here.</li>' : '') +
+      '<li>Keeps the daily backups on this device (Settings → Backups).</li>' +
+      '<li>Your other devices and the synced copy on GitHub stay as they are.</li></ul>' +
+      '<p class="tsum">This can\'t be undone, except by restoring a backup' + (saved === 'backup' ? ' or importing the one you just saved.' : '.') + '</p>' +
+      '<div class="btns"><button class="pri" data-rs="cancel" autofocus>Cancel</button><button class="dangerbtn" data-rs="go">Delete everything</button></div>');
+    const c = document.querySelector('#sheet [data-rs="cancel"]'); if (c) c.focus(); // Cancel is the default
+  }
+  $('sheet').onclick = e => {
+    const b = e.target.closest('[data-rs]'); if (!b) return; const k = b.dataset.rs;
+    if (k === 'cancel') return closeSheet();
+    if (k === 'backup') { downloadBackup(); return openReset('backup'); }
+    if (k === 'nobackup') return openReset('nobackup');
+    if (k === 'go') { b.disabled = true; deleteAllData(); }
+  };
+}
+function stopForWipe() {
+  WIPED = true; clearTimeout(S.syncT); clearTimeout(S.syncPushT);
+  if (syncAbort) syncAbort.abort(); // a sync request on its way is cancelled; none can start (the fetch wrapper refuses)
+  SY = null;
+  if (S.syncRelease) { const r = S.syncRelease; S.syncRelease = null; r(); } S.syncHolder = false;
+}
+async function deleteAllData() {
+  stopForWipe();
+  try { // reminders to this device stop too (the browser's own push service, never GitHub); at most 2 s
+    const reg = S.swReg || ('serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration().catch(() => null) : null);
+    const s = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+    if (s) await Promise.race([s.unsubscribe(), new Promise(r => setTimeout(r, 2000))]);
+  } catch (e) { /* nothing subscribed */ }
+  await C.wipeLocal({ ls: localStorage, idb: window.indexedDB,
+    closeDbs: () => { try { if (Store.idb) Store.idb.close(); } catch (e) {} try { if (Backups.idb) Backups.idb.close(); } catch (e) {} },
+    afterLs: () => syncPost({ t: 'wiped' }) }); // the app's other tabs stop and reload too
+  location.reload();
+}
+window.addEventListener('storage', e => { // another tab of this app deleted everything: stop at once, without saving, and reload
+  if (e.key !== C.STORAGE.lsSyncPing || !e.newValue || e.newValue.indexOf('"t":"wiped"') < 0 || WIPED) return;
+  stopForWipe(); try { if (Store.idb) Store.idb.close(); } catch (x) {} try { if (Backups.idb) Backups.idb.close(); } catch (x) {}
+  location.reload();
+});
 function downloadBackup() { // Q5: a Beta backup file Import can read back; no device settings, nothing secret
   download('done-backup-' + today() + '.json', JSON.stringify(C.backupFile(S.db)), 'application/json');
   toast('💾 Backup saved: ' + plural(Object.values(S.db.tasks).filter(C.live).length, 'task') + ', ' + plural(C.topLevelEntries(S.db).length, 'entry'));
@@ -3826,6 +3963,7 @@ function onClick(e) {
   const sy = t.closest('#pane-more [data-sy]'); if (sy) { const k = sy.dataset.sy; return k === 'setup' ? openSyncSetup(false) : k === 'change' ? openSyncSetup(true) : k === 'forget' ? openSyncForget() : k === 'rename' ? openSyncRename() : syncKick('now'); }
   if (t.closest('#pane-more [data-upd]')) return updateNow(); // 0.1.11 change 1
   if (t.closest('#pane-more [data-bulk]')) return openBulkAdd(); // 0.1.12 change 3
+  if (t.closest('#pane-more [data-reset]')) return openReset(); // 0.1.16 change 1
   const xp = t.closest('#pane-more [data-xp]'); if (xp) return xp.dataset.xp === 'backup' ? downloadBackup() : openExport(xp.dataset.xp); // EXP-1..4
   const sa = t.closest('[data-saway]'); if (sa) return awayAction(sa.dataset.saway); // WB-1: Away in Settings
   if (t.closest('[data-awayopen]')) return openAway(); // Q15: change the end date
