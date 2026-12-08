@@ -371,7 +371,7 @@ button { touch-action: manipulation; }
 .card.resting.one .rstreak { flex: none; white-space: nowrap; font-size: .75rem; color: #b45309; }
 .card.resting.one .rback { flex: none; margin-left: auto; white-space: nowrap; font-size: .85rem; font-weight: 600; color: var(--accent-dark); } /* MR-32: the old app's right-aligned ↻ marker */
 /* MR-35: the Tasks-tab chips show their full words down to 320 px: tighter gap, padding and border, same 12 px text */
-#chips .row { gap: 3px; }
+#chips .row { gap: 3px; grid-template-columns: repeat(4, minmax(0, 1fr)); } /* 0.1.15 change 3: no "All" chip; nothing selected = all */
 #chips .chip { padding: 4px 0; border-width: 1.5px; }
 #chips .chip b { letter-spacing: -.1px; }
 @media (max-width: 420px) { #chips .chip b { font-size: 11px; letter-spacing: -.35px; word-spacing: -1.5px; } #chips .row { gap: 2px; } #chips .chip { border-width: 1px; } } /* 11 px is the smallest legible size; at 320 px the type chips still don't fit (see MR-35) */
@@ -658,9 +658,6 @@ nav button.mdot i::after { content: ''; position: absolute; top: 0; right: -4px;
 .rmbad { color: var(--danger); }
 .rmline { cursor: pointer; }
 #rm_key { flex: 1 1 auto; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 16px; }
-/* 0.1.14 bug 1: while a field has the keyboard, the fixed bottom bars are not drawn (iOS could put them on top of the keyboard),
-   and a popup fits the part of the screen above the keyboard (--vvt / --vvh from visualViewport), so the field stays in view */
+/* 0.1.14 bug 1: while a field has the keyboard, the fixed bottom bars are not drawn (iOS could put them on top of the keyboard).
+   0.1.15 change 1: nothing else changes: popups and the page keep their size and place; the keyboard just covers them. */
 body.kbd nav, body.kbd #tbar { visibility: hidden; pointer-events: none; }
-body.kbd .sheet { top: calc(var(--vvt, 0px) + var(--vvh, 100vh) / 2); max-height: calc(var(--vvh, 100vh) - 24px); }
-body.kbd .sheet.pksheet { max-height: calc(var(--vvh, 100vh) - 16px); }
-body.kbd .app { padding-bottom: calc(100vh - var(--vvh, 100vh) + 100px + env(safe-area-inset-bottom)); } /* room to lift the last field above the keyboard */

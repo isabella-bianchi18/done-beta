@@ -1064,7 +1064,7 @@ function openPlanForm(planId) { // "+" tab (new) or ⋯ → Rename / Repeat days
     else { const out = act('plan-add', () => C.addPlan(S.db, { name, kind, days }, S.viewDay, new Date()), 'Created "' + name + '"'); if (out && out.result) { S.ptab = out.result.id; renderPlan(); } }
   };
 }
-// MR-52 "Share plan with AI": one-way, no connection. The plan on screen as plain text with a short starter prompt; the
+// MR-52 "Share plan" (renamed in 0.1.15 change 4): one-way, no connection. The plan on screen as plain text with a short starter prompt; the
 // phone's share sheet (navigator.share) on a touch screen, else copied to the clipboard, else shown in a box to copy by hand.
 function planShareText(pid) {
   const day = S.viewDay, now = new Date(), p = pid === 'today' ? null : S.db.plans[pid];
@@ -1089,7 +1089,7 @@ function planShareText(pid) {
 }
 function sharePlan(pid) {
   const text = planShareText(pid), title = 'My plan';
-  const box = () => { openSheet('<h3>Share plan with AI</h3><div class="hint">Copy this and paste it into your AI chat.</div><textarea id="sh_txt" rows="10" readonly>' + esc(text) + '</textarea><div class="btns"><button class="pri" data-sh="ok">Done</button></div>'); $('sh_txt').select(); $('sheet').onclick = e => { if (e.target.closest('[data-sh]')) closeSheet(); }; };
+  const box = () => { openSheet('<h3>Share plan</h3><div class="hint">Copy this and paste it into your AI chat.</div><textarea id="sh_txt" rows="10" readonly>' + esc(text) + '</textarea><div class="btns"><button class="pri" data-sh="ok">Done</button></div>'); $('sh_txt').select(); $('sheet').onclick = e => { if (e.target.closest('[data-sh]')) closeSheet(); }; };
   const copy = () => navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).then(() => toast('📋 Plan copied: paste it into your AI chat'), box) : box();
   if (navigator.share && matchMedia('(hover: none)').matches) navigator.share({ title, text }).catch(e => { if (!e || e.name !== 'AbortError') copy(); }); // closing the share sheet isn't an error
   else copy();
@@ -1099,7 +1099,7 @@ function openPlanMenu(planId) { // PLAN-18 (your plans), PLAN-29 and PLAN-30 (ev
   openSheet('<h3>' + esc(p ? p.name : "What's on today") + '</h3>' +
     // 0.1.7 Change 7 (Isabella): whether this list must be finished for a complete day; a change applies from today on
     '<label class="chk"><input type="checkbox" id="pm_must"' + (C.listMust(S.db, planId, today()) ? ' checked' : '') + '> Must finish for a complete day</label>' +
-    '<button class="sec wide" data-pm="share">🤖 Share plan with AI</button>' + // MR-52
+    '<button class="sec wide" data-pm="share">🤖 Share plan</button>' + // MR-52; renamed in 0.1.15 change 4
     '<button class="sec wide" data-pm="clear-done">✔️ Clear done</button><button class="sec wide" data-pm="clear-all">🧹 Clear all</button>' +
     '<button class="sec wide" data-pm="cleared">🕘 Recently cleared</button>' +
     '<button class="sec wide" data-pm="add">➕ Add tasks</button>' + // MR-56: What's on today has it too, in the same place (hand-added tasks carry over until done, MR-37 / P-BUG-5)
@@ -1182,8 +1182,9 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
     return '<b>' + chosen.size + ' selected</b>' + (add || rem ? ' · ' + [add ? 'adds ' + add : '', rem ? 'removes ' + rem : ''].filter(Boolean).join(', ') : '');
   };
   const pname = pid === 'today' ? "What's on today" : S.db.plans[pid].name;
-  openSheet('<h3>Add to ' + esc(pname) + '</h3><div class="pkcats" id="pk_cats">' + cats() + '</div>' + searchBox('<input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') +
-    '<div class="pkchips" id="pk_chips">' + chips() + '</div><div id="pk_list" class="pklist">' + list() + '</div>' +
+  // 0.1.15 change 2 (Isabella): search first, then the category row and the section row together
+  openSheet('<h3>Add to ' + esc(pname) + '</h3>' + searchBox('<input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') +
+    '<div class="pkcats" id="pk_cats">' + cats() + '</div><div class="pkchips" id="pk_chips">' + chips() + '</div><div id="pk_list" class="pklist">' + list() + '</div>' +
     '<div class="pkfoot"><span class="pkcnt" id="pk_cnt">' + foot() + '</span><button class="sec" data-pk="cancel">Cancel</button><button class="pri" data-pk="done">Done</button></div>');
   const sh = $('sheet'); sh.classList.add('pksheet'); sh.style.display = 'flex'; // MR-54: only the list scrolls; the footer stays on screen
   $('pk_q').oninput = e => { q = e.target.value; $('pk_list').innerHTML = list(); $('pk_chips').innerHTML = chips(); };
@@ -1950,8 +1951,8 @@ function chip(row, key, label, count, on, extra) {
 function renderTasksBody() {
   const F = S.F, v = C.buildTasksView(S.db, F, S.q, S.viewDay, sortOpts());
   $('chips').innerHTML =
-    '<div class="row">' + chip('cats', 'all', 'All', null, !F.cats.length && !F.archived) + C.CATS.map(k => chip('cats', k, CAT_ICON[k] + ' ' + C.CAT_LABEL[k], v.counts.cats[k], F.cats.indexOf(k) >= 0, 'c-' + k)).join('') + chip('archived', 'archived', ARCH_ICON + ' Archived', v.counts.archived, F.archived, 'arch') + '</div>' +
-    '<div class="row">' + chip('types', 'all', 'All', null, !F.types.length) + C.TYPES.map(k => chip('types', k, TYPE_ICON[k] + ' ' + C.TYPE_LABEL[k], v.counts.types[k], F.types.indexOf(k) >= 0)).join('') + '</div>';
+    '<div class="row">' + C.CATS.map(k => chip('cats', k, CAT_ICON[k] + ' ' + C.CAT_LABEL[k], v.counts.cats[k], F.cats.indexOf(k) >= 0, 'c-' + k)).join('') + chip('archived', 'archived', ARCH_ICON + ' Archived', v.counts.archived, F.archived, 'arch') + '</div>' +
+    '<div class="row">' + C.TYPES.map(k => chip('types', k, TYPE_ICON[k] + ' ' + C.TYPE_LABEL[k], v.counts.types[k], F.types.indexOf(k) >= 0)).join('') + '</div>';
   let h = '';
   if (!F.archived) h += '<div class="topbtns"><button class="add" data-act="add">+ Add task</button><button class="quick" data-act="quick">⚡ Quick Log</button></div>';
   if (v.empty) { $('tasklist').innerHTML = h + '<div class="empty">No tasks match these filters.</div>'; return; }
@@ -3602,8 +3603,10 @@ function moveDrag(x, y) {
 /** 0.1.14 bug 1: the bottom tab bar (and the timer bar) are position:fixed to the layout viewport. With the keyboard up, iOS
  *  (most of all a home-screen app) pans the visual viewport to keep the field in view and can then draw those fixed-bottom bars
  *  on top of the keyboard. So while a text field has the keyboard, body.kbd hides them (they would be behind the keyboard
- *  anyway) and popups fit the visible area (--vvh / --vvt), keeping the focused field in sight. Keyboard = a typing field is
- *  focused and either the visible area shrank (any phone) or the device has no hover (iOS reports no resize at all sometimes). */
+ *  anyway). Keyboard = a typing field is focused and either the visible area shrank (any phone) or the device has no hover
+ *  (iOS reports no resize at all sometimes). 0.1.15 change 1 (Isabella): that is ALL it does: nothing else changes size or
+ *  moves when the keyboard opens or closes (0.1.14 also fitted popups above the keyboard and scrolled the field; removed: the
+ *  keyboard simply covers what is under it, and the browser itself keeps the focused field in view). */
 const KBD_FIELD = 'textarea, [contenteditable=""], [contenteditable="true"], input:not([type]), input[type="text"], input[type="number"], input[type="search"], input[type="email"], input[type="tel"], input[type="url"], input[type="password"]';
 function kbdSync() {
   const a = document.activeElement, vv = window.visualViewport, b = document.body;
@@ -3612,17 +3615,7 @@ function kbdSync() {
   const shrunk = !!vv && vv.height < innerHeight - 120;
   const on = typing && (shrunk || (window.matchMedia && matchMedia('(hover: none)').matches));
   b.classList.toggle('kbd', on);
-  if (on && vv) { b.style.setProperty('--vvh', vv.height + 'px'); b.style.setProperty('--vvt', vv.offsetTop + 'px'); }
-  else { b.style.removeProperty('--vvh'); b.style.removeProperty('--vvt'); }
-  const first = on && shrunk && kbdSeen !== a; // once per field as the keyboard comes up, so her own scrolling is never undone
-  kbdSeen = on && shrunk ? a : null;
-  if (first) {
-    const out = () => { const r = a.getBoundingClientRect(); return r.bottom > vv.offsetTop + vv.height - 8 ? r.bottom - (vv.offsetTop + vv.height) + 16 : r.top < vv.offsetTop ? r.top - vv.offsetTop - 16 : 0; };
-    if (out() && a.closest('.sheet')) a.scrollIntoView({ block: 'nearest' }); // inside a popup, its own list scrolls
-    const d = out(); if (d) scrollBy(0, d); // on the page (body.kbd leaves room below the last field)
-  }
 }
-let kbdSeen = null;
 let GG = null;
 function groupDown(e, head) {
   const grp = head.parentNode, mouse = lastPointerType === 'mouse';
