@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.17'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.18'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -1520,12 +1520,12 @@ const CAT_COLORS_BY_THEME = {
   christmas: { work: '#fbd0d0', home: '#c8e6c9', growth: '#fce8b0' }, halloween: { work: '#fcd9b0', home: '#e0c8f5', growth: '#cbe8b0' },
   birthday: { work: '#c8e0fb', home: '#fbd0e8', growth: '#fdf0b0' }
 };
-const THEME_LABELS = { default: '🟣 Default', seasonal: '📅 Seasonal (auto)', fall: '🍂 Fall', winter: '❄️ Winter', spring: '🌸 Spring', summer: '☀️ Summer', christmas: '🎄 Christmas', halloween: '🎃 Halloween', birthday: '🎈 Birthday' };
+const THEME_LABELS = { default: '🟣 Default', dark: '🌙 Dark', seasonal: '📅 Seasonal (auto)', fall: '🍂 Fall', winter: '❄️ Winter', spring: '🌸 Spring', summer: '☀️ Summer', christmas: '🎄 Christmas', halloween: '🎃 Halloween', birthday: '🎈 Birthday' };
 function seasonalTheme(date) { // THM-2 by the calendar month of the moment: it switches at midnight on the 1st (Isabella, Q13), not at the day reset
   const m = (date || new Date()).getMonth();
   return m <= 1 ? 'winter' : m <= 4 ? 'spring' : m === 5 ? 'birthday' : m <= 7 ? 'summer' : m === 9 ? 'halloween' : m === 11 ? 'christmas' : 'fall';
 }
-const resolveTheme = (name, date) => (name === 'seasonal' ? seasonalTheme(date) : THEMES[name] ? name : 'default');
+const resolveTheme = (name, date) => (name === 'seasonal' ? seasonalTheme(date) : name === 'dark' || THEMES[name] ? name : 'default'); // 0.1.18 change 1: "dark" is the stylesheet's own dark colours (html.theme-dark), no palette of its own
 function themeVars(name) { // CSS variables a theme sets; null for Default (the stylesheet's own light and dark colours, LOOK-2)
   const t = THEMES[name]; if (!t || name === 'default') return null;
   const c = CAT_COLORS_BY_THEME[name];
@@ -2193,7 +2193,9 @@ function todayList(db, day) {
     if (t.type !== 'one-time') { if (t.autoToday === false && t.type !== 'evergreen' && dueAtStart(db, t, day, true, true) && !(t.type === 'recurring' ? sleepOn(t, day) : t.sleepUntil && t.sleepUntil > day) && !dayDone(db, t, day)) also.push(t.id); return; }
     const before = contributions(db, t.id, addDays(day, -1));
     if (oneTimeFinished(t, before) || oneTimeAsleep(t, day) || hasMark(db, t.id, day, 'skip')) return;
-    if (lastDayEdit(edits[t.id], day) === 'remove') return; // P-BUG-5: removed on an earlier day, it stays out of "Also available" until she adds it again
+    // 0.1.18 change 5 (Isabella): "Remove from today", a move out of today and "Not today" apply to that day only. Nothing from an
+    // earlier day hides a one-time task: P-BUG-5's "removed on an earlier day stays out until added again" rule is gone, and being
+    // in (or moved to) a saved plan never hid it. Existing records need no change: the rule was here, not in her data.
     also.push(t.id); // PLAN-39
   });
   // 0.1.11 change 11 rule 4: a finished day keeps the list it was recorded with (its day snapshot), plus the hand edits she
@@ -2320,6 +2322,24 @@ function moveToPlan(db, fromId, toId, taskId, day, now) {
   if (fromId === 'today') todayRemove(db, day, taskId, now);
   else if (fromId !== 'also') removeFromPlan(db, fromId, taskId, now);
   return { already: !!r.already };
+}
+/** 0.1.18 change 6 "Copy to…": put the task in another list too and keep it where it is. Already there: nothing changes
+ *  ({already: true}). A plan goal is copied with it between your own plans. Being in a saved plan never hides a task (change 5). */
+function copyToPlan(db, fromId, toId, taskId, day, now) {
+  if (toId === fromId || toId === 'also' || !live(db.tasks[taskId])) return null; // not to its own list
+  if (toId !== 'today' && !live(db.plans[toId])) return null;
+  if (inList(db, toId, taskId, day)) return { already: true };
+  const old = fromId !== 'today' && fromId !== 'also' ? db.planRows[planRowId(fromId, taskId)] : null, goal = live(old) ? old.planGoal : null;
+  const r = toId === 'today' ? todayAdd(db, day, taskId, now) : addToPlan(db, toId, taskId, day, now);
+  if (!r) return null;
+  if (goal && !r.already && toId !== 'today') setPlanGoal(db, toId, taskId, goal.target, now); // the copy gets the plan goal too
+  return { already: !!r.already };
+}
+/** 0.1.18 change 6: is the task in that list ('today' = that day's What's on today, else a saved plan, cleared rows not counted)? */
+function inList(db, listId, taskId, day) {
+  if (listId === 'today') return todayList(db, day).main.indexOf(taskId) >= 0;
+  const row = db.planRows[planRowId(listId, taskId)];
+  return !!(row && live(row) && !row.clearedDay);
 }
 /** PLAN-33..36: complete when everything in that day's main list is done that day; an empty list never is.
  *  A finished day's list comes from its snapshot (PLAN-35), plus any hand edits made to it afterwards. */
@@ -3009,7 +3029,7 @@ const api = {
   gestureStart, gestureMove, gestureHold, gestureEnd, HOLD_MS,
   isOldMarker, convertOld, previewImport, topLevelEntries,
   plansList, planActiveOn, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
-  todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, alsoMove, moveToPlan, recentlyCleared, putBack, todayView,
+  todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, alsoMove, moveToPlan, copyToPlan, inList, recentlyCleared, putBack, todayView,
   timerStart, taskWorth, doneBonus, timerAutoPoints, timerPoints, timerSetPoints, planTimerSetPoints, timerPause, timerResume, timerTotals, timerPhase, timerPhases, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
   setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, completeDayState, listMust, setListMust, clearPlan, dayDone
 };

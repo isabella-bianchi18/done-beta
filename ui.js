@@ -191,8 +191,9 @@ function applyTheme() {
   const name = curTheme(), vars = C.themeVars(name), st = document.documentElement.style, all = C.themeVars('fall');
   Object.keys(all).forEach(k => st.removeProperty(k)); st.colorScheme = '';
   if (vars) { Object.keys(vars).forEach(k => st.setProperty(k, vars[k])); st.colorScheme = 'light'; }
+  document.documentElement.classList.toggle('theme-dark', name === 'dark'); // 0.1.18 change 1: the app's dark colours whatever the phone's setting
   let m = document.querySelector('meta[name="theme-color"]'); if (!m) { m = document.createElement('meta'); m.name = 'theme-color'; document.head.appendChild(m); }
-  m.content = vars ? vars['--accent'] : (matchMedia('(prefers-color-scheme: dark)').matches ? '#111318' : '#f9fafb'); // SET-8: the phone's status bar follows
+  m.content = vars ? vars['--accent'] : (name === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches ? '#111318' : '#f9fafb'); // SET-8: the phone's status bar follows
   S.themeShown = name;
 }
 let AUDIO = null; // THM-5: one audio context for the whole session (a new one per sound stopped working after ~6)
@@ -1043,7 +1044,7 @@ function openPlanRowSheet(taskId, pid) { // tap a row (not its ✓) or right-cli
     (today ? (() => { const r = C.todayView(S.db, S.viewDay).rows.find(x => x.taskId === taskId), unit = t.log === 'time' ? 'minutes' : t.log === 'count' ? (t.unit || 'units') : 'times';
       return '<label>Goal for today (optional)</label><div class="inl"><input id="tg_t" type="number" min="1" inputmode="numeric" placeholder="none" value="' + (r && r.goal ? r.goal.target : '') + '"><span>' + esc(unit) + '</span></div>' +
         '<div class="btns"><button class="sec" data-pr="goal-clear">Remove goal</button><button class="pri" data-pr="goal">Save goal</button></div>'; })() + btn('remove', '➖ Remove from today') : '') +
-    btn('moveto', also ? '📋 Add to a plan…' : '↪️ Move to…') + btn('detail', 'ℹ️ Task details') + '<div class="btns"><button class="sec" data-pr="close">Close</button></div>');
+    (also ? btn('moveto', '📋 Add to a plan…') : btn('moveto', '↪️ Move to…') + btn('copyto', '📋 Copy to…')) + btn('detail', 'ℹ️ Task details') + '<div class="btns"><button class="sec" data-pr="close">Close</button></div>');
   $('sheet').onclick = e => {
     const b = e.target.closest('[data-pr]'); if (!b) return;
     const k = b.dataset.pr, gv = $('tg_t') ? $('tg_t').value : ''; closeSheet();
@@ -1052,6 +1053,7 @@ function openPlanRowSheet(taskId, pid) { // tap a row (not its ✓) or right-cli
     if (k === 'commit') act('today-add', () => C.todayAdd(S.db, S.viewDay, taskId, new Date()), '➕ Added "' + t.name + '" to today\'s list'); // PLAN-41
     if (k === 'remove') act('today-remove', () => C.todayRemove(S.db, S.viewDay, taskId, new Date()), '➖ Removed "' + t.name + '" from today'); // PLAN-11
     if (k === 'moveto') openMoveTo(taskId, pid); // PLAN-27
+    if (k === 'copyto') openMoveTo(taskId, pid, true); // 0.1.18 change 6
     if (k === 'detail') openDetail(taskId);
   };
 }
@@ -1191,9 +1193,9 @@ function openCleared(pid) { // PLAN-30: Recently cleared, newest first, each wit
     act('plan-putback', () => C.putBack(S.db, pid, t.id, S.viewDay, new Date()), '↩️ Put back "' + t.name + '"');
   };
 }
-function planComplete(name) { // PLAN-31/32: a short toast (confetti waits for the themes slice); it keeps the Undo of the tick that finished the list
+function planComplete(name, undo) { // 0.1.18 change 3: one toast with the finishing tick's Undo; PLAN-31/32: a short toast (confetti waits for the themes slice); it keeps the Undo of the tick that finished the list
   celebrate();
-  setTimeout(() => { const sp = $('toasts').querySelector('.toast span'), msg = '🎉 ' + name + ' complete!'; if (sp) sp.textContent = msg + ' ' + sp.textContent; else toast(msg); }, 0);
+  S.planToastAt = Date.now(); toast('🎉 ' + name + ' complete!', undo ? { undo } : {}); // 0.1.18 change 3: this one toast only
 }
 function pickInfo(t) { // MR-54: one short line per picker row, so similar names are easy to tell apart. 0.1.11 change 3: exactly one item (C.pickLine), in the card's words
   const vd = S.viewDay, p = C.pickLine(S.db, t, vd, today(), new Date());
@@ -1216,15 +1218,16 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
   const rk = t => (rank[t.id] != null ? rank[t.id] : 1e9);
   tasks.sort((a, b) => rk(a) - rk(b));
   const info = {}; tasks.forEach(t => { info[t.id] = pickInfo(t); });
-  let q = '', cat = ''; // 0.1.14 change 3: one category at a time, or all ('')
+  let q = '', cat = '', sec = ''; // 0.1.14 change 3: one category at a time, or all (''); 0.1.18 change 2: one section at a time, or all, combined with it
   const shown = k => tasks.filter(t => (k === 'pinned' ? !!pin[t.id] : t.type === k && !pin[t.id]) && (!cat || t.category === cat) && (!q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0));
   const SECS = (tasks.some(t => pin[t.id]) ? ['pinned'] : []).concat(C.TYPES), secName = k => (k === 'pinned' ? '📌 Pinned' : TYPE_ICON[k] + ' ' + C.TYPE_LABEL[k]);
   const rows = r => { let h = '', last = ''; r.forEach(t => { const g = gOf[t.id] || ''; if (g && g !== last) h += '<div class="pkgh">📁 ' + esc(t.group) + '</div>'; last = g; h += row(t); }); return h; }; // a group's tasks together, under its name
   const cats = () => C.CATS.map(k => /* 0.1.16 change 3: Growth, Home, Work, as on every other screen */ '<button type="button" class="chip c-' + k + (cat === k ? ' on' : '') + '" data-pkcat="' + k + '" aria-pressed="' + (cat === k) + '"><b>' + CAT_ICON[k] + ' ' + esc(C.CAT_LABEL[k]) + '</b></button>').join('');
   const row = t => '<button type="button" class="pkrow tint-' + t.category + (chosen.has(t.id) ? ' sel' : '') + '" data-pick="' + esc(t.id) + '" aria-pressed="' + chosen.has(t.id) + '">' +
     '<span class="pkn"><b>' + esc(t.name) + '</b><span>' + esc(info[t.id]) + '</span></span><span class="pkck" aria-hidden="true">' + (chosen.has(t.id) ? '✓' : '') + '</span></button>';
-  const chips = () => C.TYPES.map(k => '<button type="button" class="pkchip" data-pksec="' + k + '"><i>' + TYPE_ICON[k] + '</i><b>' + esc(C.TYPE_LABEL[k]) + '</b><span>' + shown(k).length + '</span></button>').join('');
-  const list = () => SECS.map(k => { const r = shown(k); if (k === 'pinned' && !r.length) return ''; return '<div class="pksec" id="pks-' + k + '"><div class="pksh">' + esc(secName(k)) + '<span>' + r.length + '</span></div>' + (r.length ? rows(r) : '<div class="empty small">Nothing here.</div>') + '</div>'; }).join('');
+  const chips = () => C.TYPES.map(k => '<button type="button" class="pkchip' + (sec === k ? ' on' : '') + '" data-pksec="' + k + '" aria-pressed="' + (sec === k) + '"><i>' + TYPE_ICON[k] + '</i><b>' + esc(C.TYPE_LABEL[k]) + '</b><span>' + inSec(k).length + '</span></button>').join('');
+  const inSec = k => tasks.filter(t => t.type === k && (!cat || t.category === cat) && (!q || t.name.toLowerCase().indexOf(q.toLowerCase()) >= 0)); // 0.1.18 change 2
+  const list = () => (sec ? [sec] : SECS).map(k => { const r = sec ? inSec(k) : shown(k); if (k === 'pinned' && !r.length) return ''; return '<div class="pksec" id="pks-' + k + '"><div class="pksh">' + esc(secName(k)) + '<span>' + r.length + '</span></div>' + (r.length ? rows(r) : '<div class="empty small">Nothing here.</div>') + '</div>'; }).join('');
   const foot = () => {
     const add = [...chosen].filter(id => !inPlan.has(id)).length, rem = [...inPlan].filter(id => !chosen.has(id)).length;
     return '<b>' + chosen.size + ' selected</b>' + (add || rem ? ' · ' + [add ? 'adds ' + add : '', rem ? 'removes ' + rem : ''].filter(Boolean).join(', ') : '');
@@ -1242,11 +1245,7 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
     const cb = e.target.closest('[data-pkcat]');
     if (cb) { cat = cat === cb.dataset.pkcat ? '' : cb.dataset.pkcat; $('pk_cats').innerHTML = cats(); $('pk_list').innerHTML = list(); $('pk_chips').innerHTML = chips(); $('pk_list').scrollTop = 0; return; } // 0.1.14 change 3: tap again for all
     const ch = e.target.closest('[data-pksec]');
-    if (ch) { // MR-54: a chip jumps to its section (the list box scrolls, never the page)
-      const L = $('pk_list'), sec = $('pks-' + ch.dataset.pksec);
-      L.scrollTop = sec.offsetTop - L.offsetTop;
-      sh.querySelectorAll('.pkchip').forEach(c => c.classList.toggle('on', c === ch)); return;
-    }
+    if (ch) { sec = sec === ch.dataset.pksec ? '' : ch.dataset.pksec; $('pk_chips').innerHTML = chips(); $('pk_list').innerHTML = list(); $('pk_list').scrollTop = 0; return; } // 0.1.18 change 2: a filter, tap again for all
     const b = e.target.closest('[data-pk]'); if (!b) return;
     closeSheet(); if (b.dataset.pk !== 'done') return;
     const add = [...chosen].filter(id => !inPlan.has(id)), rem = [...inPlan].filter(id => !chosen.has(id));
@@ -1264,13 +1263,14 @@ function openPlanGoalSheet(taskId, pid) { // PLAN-21: "Goal for this plan" (own 
   openSheet('<h3>' + esc(t.name) + '</h3><label>Goal for this plan (optional)</label><div class="inl"><input id="pg_t" type="number" min="1" inputmode="numeric" placeholder="none" value="' + (row.planGoal ? row.planGoal.target : '') + '"><span>' + esc(unit) + '</span></div>' +
     '<div class="hint">Finishes the task in this plan only.</div>' +
     '<div class="btns"><button class="sec" data-pg="clear">Remove goal</button><button class="pri" data-pg="save">Save</button></div>' +
-    '<button class="sec wide" data-pg="moveto">↪️ Move to…</button><button class="sec wide" data-pg="remove">➖ Remove from this plan</button><button class="sec wide" data-pg="detail">ℹ️ Task details</button>');
+    '<button class="sec wide" data-pg="moveto">↪️ Move to…</button><button class="sec wide" data-pg="copyto">📋 Copy to…</button><button class="sec wide" data-pg="remove">➖ Remove from this plan</button><button class="sec wide" data-pg="detail">ℹ️ Task details</button>');
   $('sheet').onclick = e => {
     const b = e.target.closest('[data-pg]'); if (!b) return;
     const k = b.dataset.pg, v = $('pg_t').value; closeSheet();
     if (k === 'save') act('plan-goal', () => C.setPlanGoal(S.db, pid, taskId, v, new Date()), +v > 0 ? '🎯 Goal for this plan: ' + (+v) + ' ' + unit : 'Goal removed');
     if (k === 'clear') act('plan-goal', () => C.setPlanGoal(S.db, pid, taskId, null, new Date()), 'Goal removed');
     if (k === 'moveto') openMoveTo(taskId, pid); // PLAN-27
+    if (k === 'copyto') openMoveTo(taskId, pid, true); // 0.1.18 change 6
     if (k === 'remove') act('plan-remove', () => C.removeFromPlan(S.db, pid, taskId, new Date()), '➖ Removed "' + t.name + '" from this plan');
     if (k === 'detail') openDetail(taskId);
   };
@@ -1364,7 +1364,14 @@ function planDrop(cur, d) {
   if (d.tab) {
     if (d.tab !== 'today' && !C.live(S.db.plans[d.tab])) return refused(); // 0.1.14 change 8: that plan is gone
     const name = d.tab === 'today' ? "What's on today" : (S.db.plans[d.tab] || {}).name;
-    return act('plan-move', () => C.moveToPlan(S.db, cur.from, d.tab, t.id, day, now), (cur.from === 'also' ? '📋 Added to "' : '↪️ Moved to "') + name + '"');
+    if (cur.from === 'also') return act('plan-move', () => C.moveToPlan(S.db, cur.from, d.tab, t.id, day, now), '📋 Added to "' + name + '"');
+    // 0.1.18 change 6: "Copy to…" keeps it here (already there: nothing changes); "Move to…" and a drag onto a plan's tab move it.
+    // Each toast's Undo reverts exactly what that change did (one transaction).
+    if (d.copy) {
+      if (C.inList(S.db, d.tab, t.id, day)) return toast('Already in "' + name + '"');
+      return act('plan-copy', () => C.copyToPlan(S.db, cur.from, d.tab, t.id, day, now), '📋 Copied "' + t.name + '" to "' + name + '"');
+    }
+    return act('plan-move', () => C.moveToPlan(S.db, cur.from, d.tab, t.id, day, now), '↪️ Moved "' + t.name + '" to "' + name + '"');
   }
   if (d.list === 'also' && cur.from === 'today') // WB-21: the same as "Remove from today", landing where she dropped it
     return act('today-remove', () => { C.todayRemove(S.db, day, t.id, now); C.alsoMove(S.db, day, t.id, d.before, now); }, '➖ Removed "' + t.name + '" from today');
@@ -1431,13 +1438,13 @@ function tabPointerUp(e) {
   if (want.join() === ids.join()) return refuseIfOutside(e, document.querySelector('#pane-plan .ptabs')); // dropped where it was (0.1.14 change 8: say so when released away from the row)
   act('plan-order', () => C.movePlan(S.db, cur.id, cur.before, new Date()), '↔️ Moved "' + S.db.plans[cur.id].name + '"');
 }
-function openMoveTo(taskId, from) { // PLAN-27 "Move to…", the way without dragging
+function openMoveTo(taskId, from, copy) { // PLAN-27 "Move to…", the way without dragging; 0.1.18 change 6: also "Copy to…" (copy = true)
   const t = S.db.tasks[taskId]; if (!t) return;
   const opts = [{ id: 'today', name: "What's on today" }].concat(C.plansList(S.db)).filter(p => p.id !== from && !(from === 'also' && p.id === 'today'));
-  openSheet('<h3>' + (from === 'also' ? 'Add' : 'Move') + ' "' + esc(t.name) + '" to</h3>' +
+  openSheet('<h3>' + (from === 'also' ? 'Add' : copy ? 'Copy' : 'Move') + ' "' + esc(t.name) + '" to</h3>' +
     (opts.length ? opts.map(p => '<button class="sec wide" data-mv="' + esc(p.id) + '">' + esc(p.name) + '</button>').join('') : '<div class="hint">No other plans yet.</div>') +
     '<div class="btns"><button class="sec" data-mv="">Cancel</button></div>');
-  $('sheet').onclick = e => { const b = e.target.closest('[data-mv]'); if (!b) return; closeSheet(); if (b.dataset.mv) planDrop({ id: taskId, from }, { tab: b.dataset.mv }); };
+  $('sheet').onclick = e => { const b = e.target.closest('[data-mv]'); if (!b) return; closeSheet(); if (b.dataset.mv) planDrop({ id: taskId, from }, { tab: b.dataset.mv, copy: !!copy }); };
 }
 
 // ---------------------------------------------------------------- timers (slice 3, steps 3.2 and 3.3): Stopwatch and Pomodoro (TMR-1..20)
@@ -1966,7 +1973,7 @@ function planTimerAction(k, id) {
     if (h) { h.textContent = need ? finHint(need) : ''; h.hidden = !need; }
   };
   $('sheet').oninput = cGate; cGate();
-  $('ptm_n').focus();
+  // 0.1.18 change 4: the "How many?" box is not focused on opening (no keyboard until she taps it)
   $('sheet').onclick = e => {
     if (fillCount(e, 'ptm_n')) return cGate();
     const b = e.target.closest('[data-pn]'); if (!b || b.disabled) return;
@@ -2253,7 +2260,8 @@ function logIt(t, o) {
   const out = act('log', () => (res = C.logTask(S.db, t.id, o, S.viewDay, new Date())), null);
   if (!out || !res.ok) return;
   if (res.done || res.entry.done) celebrate();
-  if (wasDone === false && planOnScreenDone()) planComplete(S.ptab === 'today' ? "What's on today" : S.db.plans[S.ptab].name); // PLAN-31, only when her tick finishes it
+  const planDone = wasDone === false && planOnScreenDone(); // PLAN-31, only when her tick finishes it
+  if (planDone) { planComplete(S.ptab === 'today' ? "What's on today" : S.db.plans[S.ptab].name, () => doUndo(out.tx)); return; } // 0.1.18 change 3: the plan's toast is the only one
   // NOTE-1: a one-tap completion has no sheet, so its note is reached from "+ note" on the toast
   const g = C.currentGoal(t), totalGoal = t.type === 'one-time' && g && g.period === 'total';
   const finished = totalGoal ? C.taskState(S.db, S.db.tasks[t.id], S.viewDay).finished : res.done;
@@ -2411,7 +2419,7 @@ function openInlineLog(t, body) {
   if (!host) { openSheet('<h3>✓ ' + esc(t.name) + '</h3>' + body); return $('sheet'); }
   const div = document.createElement('div'); div.className = 'inlog'; div.innerHTML = body;
   host.appendChild(div); inlineLog = div; S.inlineLogId = t.id;
-  const first = div.querySelector('input'); if (first) first.focus({ preventScroll: true });
+  // 0.1.18 change 4 (Isabella): no field is focused when the form opens, so the phone keyboard doesn't pop up; she taps the box she wants
   return div;
 }
 function openLogSheet(t) {
@@ -3542,7 +3550,7 @@ function checkAchievements() {
   let r; try { r = C.afterChange(S.db, today(), new Date()); } catch (e) { console.error(e); return; }
   if (!r.toasts.length && !r.popups.length) return;
   save();
-  r.toasts.forEach((m, i) => setTimeout(() => toastExtra(m), 400 + i * 600)); // a quiet toast beside the action's own (its Undo stays)
+  r.toasts.forEach((m, i) => setTimeout(() => { if (/ Plan complete$/.test(m) && Date.now() - (S.planToastAt || 0) < 5000) return; toastExtra(m); }, 400 + i * 600)); // 0.1.18 change 3: not twice
   if (r.toasts.length) celebrate({ small: true });
   r.popups.forEach(p => S.popQ.push(p));
   drainPopups();

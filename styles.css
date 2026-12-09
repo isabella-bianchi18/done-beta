@@ -666,3 +666,19 @@ nav button.mdot i::after { content: ''; position: absolute; top: 0; right: -4px;
 /* 0.1.14 bug 1: while a field has the keyboard, the fixed bottom bars are not drawn (iOS could put them on top of the keyboard).
    0.1.15 change 1: nothing else changes: popups and the page keep their size and place; the keyboard just covers them. */
 body.kbd nav, body.kbd #tbar { visibility: hidden; pointer-events: none; }
+
+/* 0.1.18 change 1: the "Dark" Look. The same rules as the @media (prefers-color-scheme: dark) blocks above, for html.theme-dark,
+   so it is dark whatever the phone's own setting is. Generated from those blocks: change both together (reset-cdp/round0114 section D compares them). */
+html.theme-dark { color-scheme: dark; }
+html.theme-dark { --bg: #111318; --card: #1d2027; --text: #eceef2; --dim: #a8afbb; --border: #323641; --accent: #a78bfa; --accent-dark: #c4b5fd; --accent-soft: #2e2747; --neutral: #2a2e37; --on-accent: #ffffff; --success: #22c55e; --warn: #f59e0b; --danger: #ef4444; /* LOOK-2: same old colours in dark mode */ --shadow: 0 1px 4px rgba(0, 0, 0, .4); --growth-tint: #3a3220; --home-tint: #1b3527; --work-tint: #1c2a44; --growth: #fbbf24; --home: #22c55e; --work: #93c5fd; --grp-0: #3a2333; --grp-1: #3a2c1e; --grp-2: #262b46; --grp-3: #1e3727; --grp-4: #37341c; --grp-5: #1d3140; --banner: #3a3020; --banner-text: #f3dfb0; --err: #4a2020; --err-text: #ffd6d6; }
+html.theme-dark .pbar { background: rgba(255, 255, 255, .12); }
+html.theme-dark .pbar.met i { background: var(--success); }
+html.theme-dark .cd.on { background: #1b3527; color: #22c55e; }
+html.theme-dark .ib.danger { background: #5a2323; color: #fecaca; }
+html.theme-dark .srow { background: rgba(0, 0, 0, .2); }
+html.theme-dark .hsq.lv1 { background: #2a2440; }
+html.theme-dark .hsq.lv2 { background: #352c55; }
+html.theme-dark .hsq.lv3 { background: #43376b; }
+html.theme-dark .hsq.lv4 { background: #54448a; }
+html.theme-dark .hsq.comp { background: #1b3527; }
+html.theme-dark .hsq.comp b { color: #4ade80; }

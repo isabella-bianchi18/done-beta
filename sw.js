@@ -8,7 +8,7 @@
  * are new addresses each version, so they can't be stale.
  * Push: shows the reminder; a tap opens or focuses the app. Registered by ui.js only on https (not from a file). */
 'use strict';
-const VERSION = '0.1.17'; // stamped by tools\stamp.js from VERSION in core.js; never edit by hand
+const VERSION = '0.1.18'; // stamped by tools\stamp.js from VERSION in core.js; never edit by hand
 const PREFIX = 'dbeta-cache-', CACHE = PREFIX + VERSION, TAG = '?v=' + VERSION;
 const FILES = ['./', 'index.html'].concat(['core.js', 'sync.js', 'ui.js', 'styles.css', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'].map(f => f + TAG));
 const scopeUrl = () => new URL('./', self.location.href).href;
