@@ -654,6 +654,7 @@ nav button.mdot i::after { content: ''; position: absolute; top: 0; right: -4px;
 .keyshow { font-family: ui-monospace, Consolas, monospace; letter-spacing: .05em; }
 .steps { padding-left: 20px; margin: 6px 0 4px; font-size: .85rem; } .steps li { margin-bottom: 6px; }
 .steps a { color: var(--accent-dark); font-weight: 600; overflow-wrap: anywhere; }
+.infob { border: none; background: var(--neutral); color: var(--accent-dark); width: 26px; height: 26px; border-radius: 50%; font-size: .95rem; line-height: 26px; padding: 0; margin-left: 6px; cursor: pointer; vertical-align: middle; } /* 0.1.17 change 2: the sync popup's ⓘ */
 .sheet h4.sgh { margin: 14px 0 2px; font-size: .9rem; } .steps li { overflow-wrap: anywhere; } /* 0.1.16 change 2: the sync how-to's sections */
 .sycmp { display: flex; gap: 8px; margin-top: 10px; } .sycmp > div { flex: 1 1 0; min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: .82rem; line-height: 1.45; }
 .sycmp b { display: block; margin-bottom: 2px; }

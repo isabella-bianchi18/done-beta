@@ -539,7 +539,7 @@ function syncGuideTop() {
     '<h4 class="sgh">4. Copy the key</h4><ol class="steps" start="12">' +
       '<li>Copy the key GitHub shows (it starts with github_pat_). GitHub shows it only once. If you lose it, make a new one.</li></ol>' +
     '<h4 class="sgh">5. Here in the app</h4><ol class="steps" start="13">' +
-      '<li>Paste the key into <b>Sync key</b> below.</li>' +
+      '<li>Tap <b>Close</b> below to go back to Set up sync, and paste the key into <b>Sync key</b>.</li>' + // 0.1.17 change 2: the guide is its own popup now
       '<li>In <b>Storage</b>, type your GitHub name, a slash, and the repository name, for example <b>jane/done-data</b>. Change it if it already shows another name.</li>' +
       '<li>Tap <b>Connect</b>. You\'ll see "✅ Connected", then a small "✓ Synced" at the top right of the screen. If this device has data and the storage is new, the app asks to upload it: tap <b>Upload</b>.</li></ol>';
 }
@@ -553,16 +553,22 @@ function syncGuideEnd() {
       '<li>It\'s saved only on this device, never in backups or exports. Settings → Sync → <b>Forget key on this device</b> removes it here.</li>' +
       '<li>To switch a key off everywhere, open ' + ghLink('https://github.com/settings/personal-access-tokens', 'Fine-grained tokens') + ' on GitHub, open the key and tap <b>Delete</b>.</li></ul>';
 }
-function openSyncSetup(change) { // SYNC-PREP 1.2, Q1: three steps; the second device only needs step 3
+function openSyncSetup(change, keep) { // SYNC-PREP 1.2, Q1: three steps; the second device only needs step 3. 0.1.17 change 2: as in 0.1.15, plus ⓘ
   const repo = S.device.syncRepo || SYNC_REPO_DEFAULT;
-  openSheet('<h3>☁️ ' + (change ? 'Change the sync key' : 'Set up sync') + '</h3>' +
-    (change ? '' : syncGuideTop()) + // 0.1.16 change 2: the full how-to, steps 1-5
+  openSheet('<h3>☁️ ' + (change ? 'Change the sync key' : 'Set up sync') + (change ? '' : ' <button type="button" class="infob" data-syc="guide" aria-label="How to set up sync, step by step">\u24D8</button>') + '</h3>' +
+    (change ? '' : '<ol class="steps"><li>Make a private storage place for your data on GitHub (one time only). <a href="https://github.com/new" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a></li>' +
+      '<li>Make a sync key that can only reach it: a fine-grained key for that one storage, with Contents: Read and write. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a></li>' +
+      '<li>Paste the key here. On your other device, you only do this step.</li></ol>') +
     '<label for="sy_key">Sync key</label><input id="sy_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key">' +
     '<div class="hint">Saved only on this device. Never in backups or exports.</div>' +
     '<label for="sy_repo">Storage</label><input id="sy_repo" autocapitalize="off" spellcheck="false" value="' + esc(repo) + '">' +
-    '<div id="sy_msg"></div><div class="btns"><button class="sec" data-syc="cancel">Cancel</button><button class="pri" data-syc="go">Connect</button></div>' +
-    (change ? '' : syncGuideEnd()));
-  $('sheet').onclick = e => { const b = e.target.closest('[data-syc]'); if (!b) return; if (b.dataset.syc === 'cancel') return closeSheet(); syncConnect(); };
+    '<div id="sy_msg"></div><div class="btns"><button class="sec" data-syc="cancel">Cancel</button><button class="pri" data-syc="go">Connect</button></div>');
+  if (keep) { $('sy_key').value = keep.key || ''; $('sy_repo').value = keep.repo != null ? keep.repo : $('sy_repo').value; }
+  $('sheet').onclick = e => { const b = e.target.closest('[data-syc]'); if (!b) return; if (b.dataset.syc === 'cancel') return closeSheet(); if (b.dataset.syc === 'guide') return openSyncGuide(change, { key: $('sy_key').value, repo: $('sy_repo').value }); syncConnect(); };
+}
+function openSyncGuide(change, keep) { // 0.1.17 change 2: the full how-to from 0.1.16 (all 7 sections), on its own; Close returns to the sync popup
+  openSheet('<h3>How to set up sync</h3>' + syncGuideTop() + syncGuideEnd() + '<div class="btns"><button class="pri" data-syg="close">Close</button></div>', () => openSyncSetup(change, keep));
+  $('sheet').onclick = e => { if (e.target.closest('[data-syg]')) { S.onSheetClose = null; openSyncSetup(change, keep); } };
 }
 const CONNECT_FAIL = {
   key: '⚠️ That key didn\'t work: it may have expired or have the wrong access.', repo: '⚠️ Couldn\'t find that storage. Check its name, and that the key can reach it.',
@@ -1885,8 +1891,9 @@ function ptFinNeed(st, t, now, addCount) { // 0.1.16 change 4: a One-time row: t
 }
 function ptFinSync(st, now) { // the One-time row's Done and its hint, kept current as the session's minutes grow
   const t = S.db.tasks[st.plan.cur], b = document.querySelector('#pane-more [data-pt="done"]'), h = $('ptm_finh'); if (!b || !t || t.type !== 'one-time' || t.log !== 'time') return;
-  const need = ptFinNeed(st, t, now);
-  if (b.disabled !== !!need) b.disabled = !!need;
+  if (!C.goalFor(t, C.dayFor(new Date(st.startedAt), resetHour()))) return; // no goal: the row keeps its Done
+  const need = ptFinNeed(st, t, now), lbl = need ? 'Log' : 'Finished! \u{1F389}'; // 0.1.17 change 1: the label turns at the goal
+  if (b.textContent !== lbl) b.textContent = lbl;
   if (h) { const s = need ? finHint(need) : ''; if (h.textContent !== s) h.textContent = s; h.hidden = !need; }
 }
 function planItemLine(t, it) { // PTMR-6: time, count, points and ✓ for a row of the on-deck list
@@ -1912,11 +1919,12 @@ function renderPlanTimer(p, st, head) {
     (ph && !ph.ended ? '<button class="sec" data-sw="skip">' + (work ? '⏭ Skip to Break' : '⏭ Skip Break') + '</button>' : '') +
     '<button class="tstop" data-sw="stop">⏹ Stop</button></div></div>';
   if (cur) {
-    const it = C.planItem(st, cur.id, now), done = planDoneShown(st, now), logBtn = C.logOnly(cur) || (cur.type === 'evergreen' && cur.log !== 'done'), fin = cur.log === 'time' ? ptFinNeed(st, cur, now) : null; // 0.1.16 change 4 (a count row is checked in its "How many?" popup)
+    const it = C.planItem(st, cur.id, now), done = planDoneShown(st, now), logBtn = C.logOnly(cur) || (cur.type === 'evergreen' && cur.log !== 'done'), fin = cur.log === 'time' ? ptFinNeed(st, cur, now) : null, // 0.1.16 change 4 (a count row is checked in its "How many?" popup)
+      oneG = cur.type === 'one-time' && (cur.log === 'time' || cur.log === 'count') && !!C.goalFor(cur, C.dayFor(new Date(st.startedAt), resetHour())); // 0.1.17 change 1: one button, Log below the goal, Finished! from it
     h += '<div class="ptcur"><div class="pt-name"><span class="dot cat-' + cur.category + '"></span>' + esc(cur.name) + '</div>' +
       '<div class="pt-clock" id="ptm_cur">' + C.fmtClock(it.sec) + '</div><div class="pt-meta" id="ptm_meta">' + esc(planCurMeta(st, now)) + '</div>' +
       /* Isabella (Dec 2): no − / + on a plan session's points; the number is in the line above */
-      '<div class="hint finhint" id="ptm_finh" role="status"' + (fin ? '>' + esc(finHint(fin)) : ' hidden>') + '</div><div class="btns">' + (done && logBtn ? '<button class="pri" data-pt="done">Log</button>' : '') + (done && !logBtn ? '<button class="pri" data-pt="done"' + (fin ? ' disabled' : '') + '>✅ Done</button>' : '') + (P.queue.length > 1 ? '<button class="sec" data-pt="skip">⏭ Skip</button>' : '') + '</div></div>';
+      '<div class="hint finhint" id="ptm_finh" role="status"' + (fin ? '>' + esc(finHint(fin)) : ' hidden>') + '</div><div class="btns">' + (done && (logBtn || oneG) ? '<button class="pri" data-pt="done">' + (oneG && cur.log === 'time' && !fin ? 'Finished! \u{1F389}' : 'Log') + '</button>' : '') + (done && !logBtn && !oneG ? '<button class="pri" data-pt="done"' + '>✅ Done</button>' : '') + (P.queue.length > 1 ? '<button class="sec" data-pt="skip">⏭ Skip</button>' : '') + '</div></div>';
     S.ptDone = done;
   }
   const deck = P.queue.slice(1), fin = P.order.filter(id => P.items[id] && P.items[id].done && !P.queue.includes(id)); // MR-20: a task back On deck is not listed as finished
@@ -1948,14 +1956,14 @@ function planTimerAction(k, id) {
     const again = pr ? pr.current + 1 < pr.goal.target : !!g && g.current + 1 < g.target;
     const s2 = C.planTimerDone(st2, now2, n, again); celebrate(); timerSave(s2); if (!s2.plan.cur) return finishTimer({}); render();
   };
-  if (t && t.log === 'time' && ptFinNeed(st, t, now)) return; // 0.1.16 change 4: a One-time row below its goal (the button is disabled too)
   if (!t || t.log !== 'count') return doneWith(0);
-  const lgOnly = C.logOnly(t) || t.type === 'evergreen';
+  const lgOnly = C.logOnly(t) || t.type === 'evergreen' || (t.type === 'one-time' && !!C.goalFor(t, C.dayFor(new Date(st.startedAt), resetHour()))); // 0.1.17 change 1: a One-time goal row starts as "Log"
   openSheet('<h3>How many ' + esc(t.unit || 'units') + ' did you complete on ' + esc(t.name) + '?</h3>' + countChips(t) + '<input id="ptm_n" type="number" min="1" inputmode="numeric">' + // PTMR-5: a number is required; A6: quick amounts
     '<div class="problems" id="ptm_prob"></div><div class="hint finhint" id="ptm_cfinh" role="status" hidden></div><div class="btns"><button class="sec" data-pn="cancel">Cancel</button><button class="pri" data-pn="save">' + (lgOnly ? 'Log' : 'Done') + '</button></div>');
   const cGate = () => { // 0.1.16 change 4: a One-time row's Done needs the task's total (so far + this session + what she enters) to reach the goal
     const need = ptFinNeed(S.device.timer || st, t, Date.now(), Math.floor(+$('ptm_n').value || 0)), sb = document.querySelector('#sheet [data-pn="save"]'), h = $('ptm_cfinh');
-    if (sb) sb.disabled = !!need; if (h) { h.textContent = need ? finHint(need) : ''; h.hidden = !need; }
+    if (sb && t.type === 'one-time' && C.goalFor(t, C.dayFor(new Date(st.startedAt), resetHour()))) sb.textContent = need ? 'Log' : 'Finished! \u{1F389}'; // 0.1.17 change 1: the label turns at the goal
+    if (h) { h.textContent = need ? finHint(need) : ''; h.hidden = !need; }
   };
   $('sheet').oninput = cGate; cGate();
   $('ptm_n').focus();
@@ -2284,7 +2292,8 @@ function openEntryEdit(entryId, after) {
   const e = S.db.entries[entryId]; if (!e || !C.live(e)) return;
   const t = e.taskId ? S.db.tasks[e.taskId] : null, td = today(), at = new Date(e.at), p2 = n => String(n).padStart(2, '0'), bonus = e.kind === 'bonus';
   const isTime = !bonus && (C.entrySeconds(e) > 0 || e.kind === 'timer' || !!e.sessionId || (t && t.log === 'time')), isCount = !bonus && (e.count != null || (t && t.log === 'count'));
-  const canFin = !bonus && (!!e.sessionId || (e.kind === 'task' && t && t.log !== 'done')) && !(t && t.log !== 'done' && t.type !== 'one-time'); // 0.1.16 change 4: no Log/Finished! choice for Daily, Recurring and Evergreen
+  const canFin = !bonus && (!!e.sessionId || (e.kind === 'task' && t && t.log !== 'done')) && !(t && t.log !== 'done' && t.type !== 'one-time') && !C.oneGoal(t, e.day); // 0.1.16 change 4: no Log/Finished! choice for Daily, Recurring and Evergreen; 0.1.17 change 1: nor for a One-time task with a goal (its amount decides)
+  const ogEntry = !bonus && e.kind !== 'quick' && C.oneGoal(t, e.day); // 0.1.17 change 1
   // W3-A1: a task's fixed points come with a finished entry only (TMR-9); "set by you" only when she typed the points
   const autoOf = (m, c, f) => (!t ? null : t.points && t.points.mode === 'fixed' ? (f ? C.pointsFor(t, {}) : 0) : C.pointsFor(t, { minutes: m, count: c }));
   let typed = !!e.ptsSet, follow = t && !typed && (e.points || 0) === autoOf(e.minutes || 0, e.count || 0, e.done);
@@ -2307,12 +2316,13 @@ function openEntryEdit(entryId, after) {
   if (isTime) h += '<div class="tlens">' + lenStepper('ee_min', 'Minutes', Math.floor(C.entrySeconds(e) / 60), 0, 'minutes') + lenStepper('ee_sec', 'Seconds', C.entrySeconds(e) % 60, 0, 'seconds') + '</div>';
   if (isCount) h += lenStepper('ee_cnt', 'Amount (' + (e.unit || (t && t.unit) || 'count') + ')', e.count || 0, 0, e.unit || 'count');
   if (canFin) h += '<div class="tseg" id="ee_fin"><button type="button" data-eefin="0"' + (e.done ? '' : ' class="on"') + '>Log</button><button type="button" data-eefin="1"' + (e.done ? ' class="on"' : '') + '>Finished! 🎉</button></div><div class="hint finhint" id="ee_finh" role="status" hidden></div>'; // Q6; 0.1.16 change 4: "Log" (was Worked on it) and the hint
+  if (ogEntry) h += '<div class="hint ogstate" id="ee_og" role="status"></div>'; // 0.1.17 change 1: "Saves as Log" / "Saves as Finished!", from the amount
   h += '<div class="tptsset ptsnote">' + lenStepper('ee_pts', 'Points', e.points || 0, 0, 'points') + '<span class="hint" id="ee_auto"></span></div>'; // 0.1.11 change 2: the message has its own line, so the box never shrinks
   if (!bonus) h += '<label>Note</label><input id="ee_note" class="tfield" maxlength="200" placeholder="e.g. finished chapter 3" value="' + esc(e.note || '') + '">';
   h += '<div class="problems" id="ee_err"></div><div class="btns"><button class="sec danger" data-ee="del">🗑 Delete</button><button class="sec" data-ee="cancel">Cancel</button><button class="pri" data-ee="save">Save</button></div>';
   openSheet(h, after || null); S.detail = null; // nothing redraws task detail over the popup; `after` brings it back
   const val = id => { const el = $(id); return el ? el.value : undefined; };
-  let fin = e.done ? 1 : 0, cat = e.category, finTouched = false;
+  let fin = e.done ? 1 : 0, cat = e.category, finTouched = false, ogFin = e.done ? 1 : 0;
   const refresh = () => { // Q4: points follow the amount until she types her own; Q5: say what an early-morning time means
     const m = (+val('ee_min') || 0) + Math.floor((+val('ee_sec') || 0) / 60), c = +val('ee_cnt') || 0, a = autoOf(m, c, fin);
     if (follow && a != null && $('ee_pts')) $('ee_pts').value = a;
@@ -2321,6 +2331,11 @@ function openEntryEdit(entryId, after) {
     if (nb) nb.textContent = tm && +tm[1] < resetHour() ? 'Before ' + (resetHour() === 0 ? 'midnight' : resetHour() + ' AM') + ': counts as the night after ' + C.fmtDay(val('ee_day') || e.day, td) : '';
     // 0.1.16 change 4: a One-time entry's Finished! needs the task's total (its other entries plus this one) to reach the goal.
     // An entry already saved as finished keeps that until she changes the toggle herself (no migration).
+    const og = $('ee_og'); if (og && t) { // 0.1.17 change 1: an unchanged amount keeps the entry as saved (no migration)
+      const changed = (t.log === 'time' ? m !== Math.floor(C.entrySeconds(e) / 60) : c !== (e.count || 0)), need = C.finishNeeds(S.db, t, val('ee_day') || e.day, t.log === 'time' ? m : c, entryId);
+      ogFin = changed ? (need ? 0 : 1) : (e.done ? 1 : 0);
+      og.textContent = (ogFin ? 'Saves as Finished! \u{1F389}' : 'Saves as Log') + (ogFin || !need ? '' : ' (' + finHint(need) + ')');
+    }
     const fb = $('sheet').querySelector('[data-eefin="1"]');
     if (fb && t) {
       const need = C.finishNeeds(S.db, t, val('ee_day') || e.day, t.log === 'time' ? m : c, entryId), keepOld = !!e.done && !finTouched;
@@ -2344,6 +2359,7 @@ function openEntryEdit(entryId, after) {
     }
     const f = { minutes: val('ee_min'), seconds: val('ee_sec'), count: val('ee_cnt'), points: val('ee_pts'), note: val('ee_note') };
     if (canFin) f.done = fin;
+    else if (ogEntry && ogFin !== (e.done ? 1 : 0)) f.done = ogFin; // 0.1.17 change 1
     f.ptsSet = typed && !follow;
     if (e.kind === 'quick') { f.name = val('ee_name'); f.category = cat; }
     if (val('ee_day') !== undefined && (val('ee_day') !== e.day || val('ee_time') !== tIn)) { f.day = val('ee_day'); f.time = val('ee_time'); } // only a real change is a move
@@ -2400,6 +2416,7 @@ function openInlineLog(t, body) {
 }
 function openLogSheet(t) {
   const isTime = t.log === 'time', isCount = t.log === 'count', single = singleAction(t);
+  const oneGoal = t.type === 'one-time' && (isTime || isCount) && !!C.goalFor(t, S.viewDay); // 0.1.17 change 1: one button that turns into Finished! at the goal
   const chips = (isTime || isCount) ? C.recentValues(S.db, t).map(v => '<button class="opt" data-qf="' + v + '">' + esc(isTime ? C.fmtMinutes(v) : v + ' ' + t.unit) + '</button>').join('') : '';
   let f = '';
   if (chips) f += '<div class="opts qf">' + chips + '</div>';
@@ -2410,6 +2427,7 @@ function openLogSheet(t) {
   f += '<label>Note (optional)</label><input id="l_note" maxlength="200" placeholder="e.g. finished chapter 3">'; // NOTE-1
   const btns = t.log === 'done' ? '<button class="sec" data-l="cancel">Cancel</button><button class="pri" data-l="done">Done</button>'
     : single ? '<button class="sec" data-l="cancel">Cancel</button><button class="pri" data-l="log">Log</button>' // Daily, Recurring, Evergreen
+    : oneGoal ? '<button class="sec" data-l="cancel">Cancel</button><button class="pri" data-l="og">Log</button>' // One-time with a goal: Log below it, Finished! from it
       : '<button class="sec" data-l="work">Log</button><button class="pri" data-l="fin"><span class="nowrap">Finished! 🎉</span></button>'; // One-time: Log never finishes it
   const body = f + '<div class="hint">Will be recorded on: ' + esc(C.fmtDay(S.viewDay, today())) + '</div><div class="hint finhint" id="l_finh" role="status" hidden></div><div class="btns">' + btns + '</div>';
   const sh = openInlineLog(t, body);
@@ -2418,11 +2436,11 @@ function openLogSheet(t) {
   const refresh = () => {
     const v = vals();
     if ($('l_prev')) $('l_prev').textContent = '= ' + C.pointsFor(t, v) + ' points'; // LOG-7
-    sh.querySelectorAll('[data-l="done"],[data-l="log"],[data-l="work"],[data-l="fin"],[data-l="fingoal"]').forEach(b => { b.disabled = isCount && !(v.count >= 1); }); // LOG-4
+    sh.querySelectorAll('[data-l="done"],[data-l="log"],[data-l="work"],[data-l="fin"],[data-l="fingoal"],[data-l="og"]').forEach(b => { b.disabled = isCount && !(v.count >= 1); }); // LOG-4
     const w = sh.querySelector('[data-l="work"]'); if (w && isTime && !(v.minutes > 0)) w.disabled = true; // a One-time "Log" needs a time
     const lg = sh.querySelector('[data-l="log"]'), dg = C.goalFor(t, S.viewDay); if (lg && isTime && C.logOnly(t) && dg && dg.period === 'day' && !(v.minutes > 0)) lg.disabled = true; // a day goal counts minutes
-    const fb = sh.querySelector('[data-l="fin"]'), need = fb ? C.finishNeeds(S.db, t, S.viewDay, isTime ? v.minutes : v.count) : null; // One-time Finished! only once this entry reaches the goal
-    if (fb && need) fb.disabled = true;
+    const og = sh.querySelector('[data-l="og"]'), need = og ? C.finishNeeds(S.db, t, S.viewDay, isTime ? v.minutes : v.count) : null; // 0.1.17 change 1
+    if (og) { og.textContent = need ? 'Log' : 'Finished! 🎉'; og.dataset.fin = need ? '' : '1'; if (isTime && !(v.minutes > 0)) og.disabled = true; } // live, as she types or taps a quick value
     const fh = sh.querySelector('#l_finh'); if (fh) { fh.textContent = need ? finHint(need) : ''; fh.hidden = !need; }
   };
   sh.oninput = refresh; refresh();
@@ -2437,7 +2455,8 @@ function openLogSheet(t) {
     const b = e.target.closest('[data-l]'); if (!b || b.disabled) return;
     if (b.dataset.l === 'cancel') { closeSheet(); return; }
     const v = vals(); closeSheet();
-    logIt(t, Object.assign(v, { finish: b.dataset.l !== 'work', finishGoal: b.dataset.l === 'fin', logRule: b.dataset.l === 'log' })); // 0.1.16 change 4
+    const fin = b.dataset.l === 'og' ? !!b.dataset.fin : b.dataset.l !== 'work'; // 0.1.17 change 1: the one button finishes only at the goal
+    logIt(t, Object.assign(v, { finish: fin, finishGoal: b.dataset.l === 'fin' || (b.dataset.l === 'og' && fin), logRule: b.dataset.l === 'log' })); // 0.1.16 change 4
   };
 }
 

@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.16'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.17'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -879,7 +879,8 @@ function liveFromTimer(db, st, nowMs) {
   const day = dayFor(new Date(st.startedAt), db.settings.resetHour), at = iso(new Date(nowMs));
   const one = (taskId, sec, count, done) => ({ taskId, day, at, minutes: Math.floor(sec / 60), seconds: 0, count: count || 0, points: 0, done: done || 0, fin: 0, live: true });
   const out = st.plan ? Object.keys(st.plan.items).map(id => { const it = planItem(st, id, nowMs), tk = db.tasks[id];
-      const dn = it.done && logOnly(tk) ? logRuleDone(db, tk, day, tk.log === 'time' ? Math.floor(it.sec / 60) : (it.count || 0)) : it.done; // 0.1.16 change 4
+      const amt = tk && tk.log === 'time' ? Math.floor(it.sec / 60) : (it.count || 0);
+      const dn = it.done && logOnly(tk) ? logRuleDone(db, tk, day, amt) : it.done && oneGoal(tk, day) ? (finishNeeds(db, tk, day, amt) ? 0 : 1) : it.done; // 0.1.16 change 4; 0.1.17 change 1
       return one(id, it.sec, it.count, dn); })
     : st.taskId ? [one(st.taskId, timerTotals(st, nowMs).workSec, 0, 0)] : [];
   return out.filter(c => live(db.tasks[c.taskId]) && (c.minutes > 0 || c.count > 0 || c.done > 0));
@@ -1220,6 +1221,9 @@ function logRuleDone(db, task, day, add) {
 // One-time time or count tasks have "Log" and "Finished!". With any goal, Finished! needs this entry to bring the task's total
 // (all time for a total goal, else the goal's period) to the goal. Returns null when it may finish, else { target, have, unit }.
 // exceptEntryId leaves out the entry being edited; the running timer's live work is left out (the caller passes it as `add`).
+// 0.1.17 change 1: a One-time time or count task WITH a goal has one button: "Log" while its total plus this entry stays below the
+// goal, "Finished!" once it would reach it (so never a Log and a Finished! that do the same thing). No goal: both buttons.
+const oneGoal = (task, day) => !!task && task.type === 'one-time' && (task.log === 'time' || task.log === 'count') && !!goalFor(task, day);
 function finishNeeds(db, task, day, add, exceptEntryId) {
   if (!task || task.type !== 'one-time' || (task.log !== 'time' && task.log !== 'count')) return null;
   const g = goalFor(task, day); if (!g || !(g.target > 0)) return null;
@@ -2709,9 +2713,9 @@ function planTimerFinish(db, st, now) {
     pomo: s.pomo ? s.pomo.work + '/' + s.pomo.brk : null, workSeconds: t.workSec, breakSeconds: s.pomo ? t.breakSec : null, points: 0, phases: timerPhases(s, nowMs) }, now);
   const out = rows.map(x => {
     // Timer points 4 (Isabella, Dec 2): each task saves exactly the "+N pts" its line showed (planItemPoints), no carried fractions
-    if (logOnly(x.task) && x.it.done) { // 0.1.16 change 4: a row she tapped "Log" on is done by the Log rule (Stop alone saves the time, MR-15)
-      const amt = x.task.log === 'time' ? Math.floor(x.it.sec / 60) : (x.it.count || 0);
-      x.it = Object.assign({}, x.it, { done: logRuleDone(db, x.task, day, amt) });
+    if (x.it.done && (logOnly(x.task) || oneGoal(x.task, day))) { // 0.1.16 change 4: a row she tapped "Log" on is done by the Log rule (Stop alone saves the time, MR-15)
+      const amt = x.task.log === 'time' ? Math.floor(x.it.sec / 60) : (x.it.count || 0); // 0.1.17 change 1: a One-time goal row finishes only at the goal
+      x.it = Object.assign({}, x.it, { done: logOnly(x.task) ? logRuleDone(db, x.task, day, amt) : finishNeeds(db, x.task, day, amt) ? 0 : 1 });
     }
     const pts = planItemPoints(x.task, x.it);
     makeEntry(db, { kind: 'task', day, sessionId: sess.id, taskId: x.id, name: x.task.name, category: x.task.category, taskType: x.task.type,
@@ -2980,7 +2984,7 @@ async function wipeLocal(env) { // env: { ls, idb, stopSync?, closeDbs?, afterLs
 }
 
 const api = {
-  VERSION, APP_NAME, STORAGE, wipeLocal, logOnly, logRuleDone, finishNeeds, COLLS, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
+  VERSION, APP_NAME, STORAGE, wipeLocal, logOnly, logRuleDone, finishNeeds, oneGoal, COLLS, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
   esc, rid, iso, clone, looksLikeKey, redact, sortedJson, mergeRec, mergePlan, mergeRecords, dataCounts, syncCheck, sharedOf, setShared, mergeShared, validTz, tzDay, tzMoment, normTime, remindersDue, reminderLog, reminderDiagnostics, reminderMove, reminderOffPast, hashId, shardPath, shardFiles, fromShards, adoptRemote, startEpoch,
   dayKey, parseDay, addDays, daysBetween, weekday, weekStart, monthLead, weekLetters, periodStart, periodEnd, daysInMonth, dayFor, nextResetMoment, fromFakeZ, restoreViewDay,
   fmtDay, fmtMonthDay, pickerLabel, relDay, fmtMinutes, fmtSecs, pcts100, MONTH_LONG,
