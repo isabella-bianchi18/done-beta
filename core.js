@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.19'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.20'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -974,6 +974,8 @@ function oneTimeAsleep(task, day) {
 /** 0.1.11 change 8: the sleep [from, until) covering a day, if any. Only the days she chose: a past day before she put it to
  *  sleep keeps what it was. */
 function sleepOn(task, day) { return task.type === 'recurring' && Array.isArray(task.sleeps) ? task.sleeps.find(p => p[0] <= day && day < p[1]) || null : null; }
+/** 0.1.20: asleep on a day by Sleep until (ADD-5, C8), whatever list it is in; a one-time task's due date still wins (C14). */
+function taskAsleep(task, day) { return task.type === 'one-time' ? oneTimeAsleep(task, day) : !!sleepOn(task, day); }
 /** 0.1.11 change 8: put a due recurring task to sleep from `day` until `until` (a later day), when it is due again. */
 function sleepTask(db, taskId, day, until, now) {
   const t = db.tasks[taskId];
@@ -2184,6 +2186,7 @@ function todayList(db, day) {
   // marked during the day or at the reset. Unmarking it puts it straight back in its place. Skip is unchanged.
   tasks.forEach(t => {
     if (hasMark(db, t.id, day, 'skip')) return; // 0.1.7 (Isabella): a skipped task leaves What's on today and Also available however it got there (hand-added and removed ones too)
+    if (taskAsleep(t, day)) return; // 0.1.20 (ADD-5, C8): asleep, it leaves both lists however it got there (by hand, dragged in, DUE-3) until its wake day
     const e = dayEditOf(db, day, t.id), due = dueAtStart(db, t, day, true);
     if (e && e.op === 'remove') { // P-BUG-3 (Isabella, replaces MR-37's "a hand-added one leaves"): any task taken out of today goes to "Also available" for the day, so it can be added back
       if (!(t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(day, -1))))) also.push(t.id);
@@ -2440,7 +2443,7 @@ function planView(db, planId, day, today) {
     if (today && day < today && start > day) start = day; // P-BUG-6
     if (r.clearedDay && r.clearedDay >= start && r.clearedDay <= day) return; // PLAN-16: cleared until the next refill
     if (plan.kind === 'repeat' && t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(start, -1)))) return; // PLAN-19
-    if (sleepOn(t, day)) return; // 0.1.11 change 8: asleep, it leaves the plan until the day it wakes
+    if (taskAsleep(t, day)) return; // 0.1.11 change 8: asleep, it leaves the plan until the day it wakes (0.1.20: one-time tasks too, ADD-5)
     if (hasMark(db, t.id, day, 'hide')) { sleep.push({ taskId: t.id, done: false, sleep: true, start }); return; } // Change 8: Not today sleeps at the bottom, outside done/total
     const cs = contributions(db, t.id, day, start);
     let done, current = null;
