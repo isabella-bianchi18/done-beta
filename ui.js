@@ -947,6 +947,7 @@ function renderHistory() {
 function planLabel(p) { // PLAN-5: what kind of plan it is
   if (!p) return 'Refills at ' + (resetHour() === 0 ? 'midnight' : resetHour() + 'am');
   if (p.kind === 'oneoff') return 'One-off';
+  if (C.planWeekly(p)) return 'Repeats weekly · Mon'; // 0.1.19 change 2
   if (!p.days || !p.days.length) return 'Repeats every day';
   return 'Repeats ' + [1, 2, 3, 4, 5, 6, 0].filter(d => p.days.indexOf(d) >= 0).map(d => WDS[d]).join(', ');
 }
@@ -1084,13 +1085,13 @@ function addToPlan(t) { // TASK-30, PLAN-28: from the Tasks tab (swipe right or 
 // the "+" tab, the ⋯ menu, the "+ Add tasks" picker and the plan-goal popup
 function planRepeatHtml(st) { // the Repeats choice shared by "New plan" and "Repeat days"
   const o = (v, l) => '<button type="button" class="opt' + (st.rep === v ? ' on' : '') + '" data-prep="' + v + '">' + l + '</button>';
-  return '<label>Repeats</label><div class="opts">' + o('every', 'Every day') + o('days', 'On these days') + o('oneoff', 'One-off') + '</div>' +
+  return '<label>Repeats</label><div class="opts">' + o('every', 'Every day') + o('weekly', 'Weekly') + o('days', 'On these days') + o('oneoff', 'One-off') + '</div>' +
     (st.rep === 'days' ? '<div class="opts wd">' + [1, 2, 3, 4, 5, 6, 0].map(d => '<button type="button" class="opt' + (st.days.indexOf(d) >= 0 ? ' on' : '') + '" data-pday="' + d + '">' + WDS[d] + '</button>').join('') + '</div>' : '') +
-    '<div class="hint">' + (st.rep === 'oneoff' ? 'Stays as it is until you clear it.' : 'Refills at the day reset' + (st.rep === 'days' ? ' on the days you pick.' : ', every day.')) + '</div>';
+    '<div class="hint">' + (st.rep === 'oneoff' ? 'Stays as it is until you clear it.' : 'Refills at the day reset' + (st.rep === 'days' ? ' on the days you pick.' : st.rep === 'weekly' ? ' on Mondays.' : ', every day.')) + '</div>';
 }
 function openPlanForm(planId) { // "+" tab (new) or ⋯ → Rename / Repeat days (edit)
   const p = planId ? S.db.plans[planId] : null;
-  const st = { name: p ? p.name : '', rep: !p ? 'every' : p.kind === 'oneoff' ? 'oneoff' : p.days.length ? 'days' : 'every', days: p ? p.days.slice() : [1, 2, 3, 4, 5] };
+  const st = { name: p ? p.name : '', rep: !p ? 'every' : p.kind === 'oneoff' ? 'oneoff' : C.planWeekly(p) ? 'weekly' : p.days.length ? 'days' : 'every', days: p ? p.days.slice() : [1, 2, 3, 4, 5] };
   const draw = () => {
     openSheet('<h3>' + (p ? 'Edit plan' : 'New plan') + '</h3><label>Name</label><input id="pf_name" maxlength="60" placeholder="e.g. Morning routine" value="' + esc(st.name) + '">' +
       '<div id="pf_rep">' + planRepeatHtml(st) + '</div><div class="problems" id="pf_prob"></div>' +
@@ -1108,7 +1109,7 @@ function openPlanForm(planId) { // "+" tab (new) or ⋯ → Rename / Repeat days
     const name = String(st.name).trim();
     if (!name) { $('pf_prob').textContent = 'Name is missing'; return; }
     if (st.rep === 'days' && !st.days.length) { $('pf_prob').textContent = 'Pick at least one day'; return; }
-    const kind = st.rep === 'oneoff' ? 'oneoff' : 'repeat', days = st.rep === 'days' ? st.days : [];
+    const kind = st.rep === 'oneoff' ? 'oneoff' : st.rep === 'weekly' ? 'weekly' : 'repeat', days = st.rep === 'days' ? st.days : [];
     closeSheet();
     if (p) act('plan-edit', () => { C.renamePlan(S.db, p.id, name, new Date()); C.setPlanRepeat(S.db, p.id, kind, days, new Date(), today()); }, 'Saved');
     else { const out = act('plan-add', () => C.addPlan(S.db, { name, kind, days }, S.viewDay, new Date()), 'Created "' + name + '"'); if (out && out.result) { S.ptab = out.result.id; renderPlan(); } }
@@ -4069,6 +4070,7 @@ function onClick(e) {
   if (t.closest('#tbar')) { S.timerFrom = { tab: S.tab, more: S.more }; S.tab = 'more'; S.more = timerScreen(S.device.timer); return render(); } // TBAR-3
   if (t.closest('[data-tback]')) { const f = S.timerFrom || { tab: 'more', more: 'menu' }; S.timerFrom = null; S.tab = f.tab; S.more = f.tab === 'more' && f.more && !/^(stopwatch|pomodoro|plantimer)$/.test(f.more) ? f.more : 'menu'; return render(); } // MR-19: More reopens on its menu later
   const psl = t.closest('#planlist [data-psleep]'); if (psl) return openDetail(psl.dataset.psleep); // Change 8: "Hidden today (tap to undo)" is there
+  if (t.closest('#planlist .steplist')) return; // 0.1.19 change 1: the row's checklist ("+ Add step", renaming a step) never opens the row popup
   const prw = t.closest('#planlist .prow');
   if (prw && !t.closest('.inlog') && Date.now() - dragJustEnded < AFTER_DROP_MS) return;
   if (prw && !t.closest('.inlog')) { // Plan rows: ✓ ticks (PLAN-24) or, when already done, asks (PLAN-25); the rest of the row opens its popup

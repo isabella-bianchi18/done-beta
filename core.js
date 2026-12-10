@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.18'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.19'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -2030,12 +2030,16 @@ const normDays = days => [...new Set((days || []).map(Number).filter(d => d >= 0
 function plansList(db) { return Object.values(db.plans).filter(live).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1)); }
 // MR-45: a plan is active on a day unless it repeats on chosen weekdays and that day isn't one (one-off and every-day plans always are)
 function planActiveOn(plan, day) { return plan.kind === 'oneoff' || !plan.days || !plan.days.length || plan.days.indexOf(weekday(day)) >= 0; }
+// 0.1.19 change 2: a Weekly plan is a repeating plan with no chosen days and every: 'week'. It shows every day (like an every-day
+// plan) but refills only at Monday's day reset; older copies without this read it as an every-day plan.
+const planWeekly = plan => !!plan && plan.kind === 'repeat' && plan.every === 'week';
+const weekStartOf = day => addDays(day, -((weekday(day) + 6) % 7)); // the Monday on or before the day
 function nextActiveDay(plan, day) { for (let i = 0; i <= 7; i++) { const d = addDays(day, i); if (planActiveOn(plan, d)) return d; } return day; }
 function addPlan(db, f, day, now) { // PLAN-14
   const name = String((f && f.name) || '').trim();
   if (!name) return null;
-  const last = plansList(db).slice(-1)[0], oneoff = f.kind === 'oneoff';
-  return touch(db, 'plans', { id: rid('pl'), name, kind: oneoff ? 'oneoff' : 'repeat', days: oneoff ? [] : normDays(f.days), order: orderBetween(last ? last.order : null, null), createdDay: day, deletedAt: null }, now);
+  const last = plansList(db).slice(-1)[0], oneoff = f.kind === 'oneoff', weekly = f.kind === 'weekly';
+  return touch(db, 'plans', { id: rid('pl'), name, kind: oneoff ? 'oneoff' : 'repeat', days: oneoff || weekly ? [] : normDays(f.days), every: weekly ? 'week' : '', order: orderBetween(last ? last.order : null, null), createdDay: day, deletedAt: null }, now);
 }
 function renamePlan(db, planId, name, now) {
   const n = String(name || '').trim();
@@ -2053,7 +2057,8 @@ function setPlanRepeat(db, planId, kind, days, now, day) { // PLAN-18: change re
       update(db, 'planRows', r.id, hidden ? { addedDay: d, clearedDay: '', clearedAt: '', deletedAt: iso(now), undone: false, cleared: true } : { addedDay: d, clearedDay: '', clearedAt: '' }, now);
     });
   }
-  return update(db, 'plans', planId, { kind: oneoff ? 'oneoff' : 'repeat', days: oneoff ? [] : normDays(days) }, now);
+  const weekly = kind === 'weekly'; // 0.1.19 change 2
+  return update(db, 'plans', planId, { kind: oneoff ? 'oneoff' : 'repeat', days: oneoff || weekly ? [] : normDays(days), every: weekly ? 'week' : '' }, now);
 }
 function planRowsOf(db, planId) { // live rows in plan order (a row cleared for the day is still a member; step 2.2 hides it)
   return Object.values(db.planRows).filter(r => live(r) && r.planId === planId).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
@@ -2416,6 +2421,7 @@ function planDoneOf(db, day) { // {n, done}: that day's What's on today, its siz
 // being viewed, so nothing in it is ticked yet: the plan shows how that day will start. Its own run days show their own ticks.
 function planWindowStart(plan, row, day) {
   if (plan.kind === 'oneoff') return row.addedDay || day;
+  if (planWeekly(plan)) return weekStartOf(day); // 0.1.19 change 2: refilled at Monday's reset, kept as it is the rest of the week
   if (!plan.days || !plan.days.length) return day;
   return nextActiveDay(plan, day);
 }
@@ -3028,7 +3034,7 @@ const api = {
   applyChip, matchTask, buildTasksView,
   gestureStart, gestureMove, gestureHold, gestureEnd, HOLD_MS,
   isOldMarker, convertOld, previewImport, topLevelEntries,
-  plansList, planActiveOn, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
+  plansList, planActiveOn, planWeekly, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
   todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, alsoMove, moveToPlan, copyToPlan, inList, recentlyCleared, putBack, todayView,
   timerStart, taskWorth, doneBonus, timerAutoPoints, timerPoints, timerSetPoints, planTimerSetPoints, timerPause, timerResume, timerTotals, timerPhase, timerPhases, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
   setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, completeDayState, listMust, setListMust, clearPlan, dayDone
