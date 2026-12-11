@@ -300,9 +300,6 @@ button.rrow > div { min-width: 0; } .rrow .rgo { flex: none; font-size: .9rem; }
 .ptab.drop-before { box-shadow: -4px 0 0 var(--accent-dark); } .ptab.drop-after { box-shadow: 4px 0 0 var(--accent-dark); } .ptab.lifted { opacity: .35; } /* MR-46: tab drag */
 .ptab.pmore { color: var(--dim); background: none; border: 2px dashed var(--border); } .ptab.off:not(.on) { opacity: .7; } /* MR-45: plans not running today */
 .phead { position: relative; padding-right: 84px; }
-.phead.hasreset { padding-right: 160px; } .phead.hasreset.solo { padding-right: 80px; } /* 0.1.21 change 3 */
-.preset { position: absolute; right: 88px; top: -4px; border: none; background: var(--neutral); color: var(--text); border-radius: 10px; height: 32px; padding: 0 10px; font-size: .85rem; cursor: pointer; white-space: nowrap; }
-.phead.solo .preset { right: 0; }
 .pmenu { position: absolute; right: 0; top: -4px; border: none; background: var(--neutral); color: var(--text); border-radius: 10px; width: 36px; height: 32px; font-size: 1.1rem; cursor: pointer; }
 .add.padd { display: block; width: 100%; margin-top: 12px; padding: 10px; }
 /* MR-54 "+ Add tasks" picker (design-prep\mock-picker.html): chips jump to a section, rows are tapped to select, the footer stays put */

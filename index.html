@@ -2,18 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-hashes' 'sha256-Ul1RMxNBbPGH9E+ofhdT7m0RVSwiCXU33cMrTtNPpo8=' 'sha256-20VR5MC/vq6PipnBndBQDpEnIF8t0zCpnWxHkB9QMyk='; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-hashes' 'sha256-Ul1RMxNBbPGH9E+ofhdT7m0RVSwiCXU33cMrTtNPpo8=' 'sha256-AkAuoFUQUr41cNqTyEQEDKyBRl7+CxPGrvF/frxH6F0='; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Done!">
 <title>Done!</title>
-<link rel="manifest" href="manifest.json?v=0.1.21">
+<link rel="manifest" href="manifest.json?v=0.1.22">
 <meta name="theme-color" content="#7c3aed">
-<link rel="apple-touch-icon" sizes="180x180" href="icon-180.png?v=0.1.21">
-<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=0.1.21">
-<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=0.1.21">
-<link rel="stylesheet" href="styles.css?v=0.1.21">
-<script>try{var l=JSON.parse(localStorage.getItem('dbeta.look')||'null');if(l){var d=document.documentElement,s=d.style,m=document.querySelector('meta[name="theme-color"]');if(l.vars){for(var k in l.vars)s.setProperty(k,l.vars[k]);s.colorScheme='light';}if(l.dark)d.classList.add('theme-dark');if(l.bg)s.background=l.bg;if(m&&l.meta)m.content=l.meta;}}catch(e){}</script>
+<link rel="apple-touch-icon" sizes="180x180" href="icon-180.png?v=0.1.22">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=0.1.22">
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=0.1.22">
+<link rel="stylesheet" href="styles.css?v=0.1.22">
+<script>try{var l=JSON.parse(localStorage.getItem('dbeta.look')||'null');if(!l){var v=JSON.parse(localStorage.getItem('dbeta.device')||'null');if(v&&v.theme==='dark')l={dark:true,bg:'#111318',meta:'#111318'};}if(l){var d=document.documentElement,s=d.style,m=document.querySelector('meta[name="theme-color"]');if(l.vars){for(var k in l.vars)s.setProperty(k,l.vars[k]);s.colorScheme='light';}if(l.dark)d.classList.add('theme-dark');if(l.bg)s.background=l.bg;if(m&&l.meta)m.content=l.meta;}}catch(e){}</script>
 </head>
 <body>
 <div class="app">
@@ -39,8 +39,8 @@
 <div class="ctx" id="ctx"></div>
 <div class="sheet-bg" id="sheet-bg"></div>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
-<script src="core.js?v=0.1.21"></script>
-<script src="sync.js?v=0.1.21"></script>
-<script src="ui.js?v=0.1.21"></script>
+<script src="core.js?v=0.1.22"></script>
+<script src="sync.js?v=0.1.22"></script>
+<script src="ui.js?v=0.1.22"></script>
 </body>
 </html>
