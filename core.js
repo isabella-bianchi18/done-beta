@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.20'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.21'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -55,8 +55,10 @@ function addDays(k, n) { const p = parseDay(k); return fromUtc(Date.UTC(p.y, p.m
 function daysBetween(a, b) { return Math.round((utcOf(b) - utcOf(a)) / 86400000); } // calendar labels in UTC: no DST inside
 function weekday(k) { return new Date(utcOf(k)).getUTCDay(); } // 0 = Sunday
 function weekStart(k, ws) { return addDays(k, ws === 'sun' ? -weekday(k) : -((weekday(k) + 6) % 7)); } // Monday, or Sunday with 'Week starts on: Sunday' (H0)
-function monthLead(db, y, m) { const wd = weekday(dayKey(y, m, 1)); return db.settings.weekStart === 'sun' ? wd : (wd + 6) % 7; } // blank squares before the 1st (H0)
-function weekLetters(db) { return db.settings.weekStart === 'sun' ? ['S', 'M', 'T', 'W', 'T', 'F', 'S'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S']; }
+/** 0.1.21 change 5: "Calendars start on" (calStart); old data has only weekStart, which then sets the calendars too. */
+function calStart(db) { const c = db.settings.calStart; return c === 'sun' || c === 'mon' ? c : db.settings.weekStart === 'sun' ? 'sun' : 'mon'; }
+function monthLead(db, y, m) { const wd = weekday(dayKey(y, m, 1)); return calStart(db) === 'sun' ? wd : (wd + 6) % 7; } // blank squares before the 1st (H0; 0.1.21 change 5: the calendars' own setting)
+function weekLetters(db) { return calStart(db) === 'sun' ? ['S', 'M', 'T', 'W', 'T', 'F', 'S'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S']; }
 function daysInMonth(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
 function periodStart(period, k, ws) {
   if (period === 'week') return weekStart(k, ws);
@@ -699,14 +701,15 @@ function normTask(f) {
   if (t.log !== 'count') t.unit = '';
   if (t.log === 'done' && t.points.mode === 'rate') t.points = { mode: 'none', fixed: 0, amount: 0, per: 0 };
   // H (Dec 2): "Add to What's on today automatically". null = the type's own rule; true / false only when she chose
-  // the other way. One-time tasks keep their due-date rule (DUE-3). Old data has no field and reads as null.
-  t.autoToday = t.type !== 'one-time' && typeof t.autoToday === 'boolean' && t.autoToday !== autoTodayDefault(t.type) ? t.autoToday : null;
+  // the other way. One-time tasks keep their due-date rule (DUE-3) either way; 0.1.21 change 1: they can be Yes too (default No).
+  // Old data has no field and reads as null.
+  t.autoToday = typeof t.autoToday === 'boolean' && t.autoToday !== autoTodayDefault(t.type) ? t.autoToday : null;
   const g = currentGoal(t);
   if (g && t.type === 'one-time' && g.period !== 'total') t.goals = [];
   return t;
 }
 const autoTodayDefault = type => type === 'daily' || type === 'recurring'; // daily every day, recurring when due; evergreen never
-function autoTodayOf(t) { return t.type === 'one-time' ? null : typeof t.autoToday === 'boolean' ? t.autoToday : autoTodayDefault(t.type); }
+function autoTodayOf(t) { return typeof t.autoToday === 'boolean' ? t.autoToday : autoTodayDefault(t.type); }
 function currentGoal(t) { return t.goals && t.goals.length ? t.goals[t.goals.length - 1] : null; }
 function goalFor(t, day) { // the goal version in force on a day (DET-24)
   let v = null;
@@ -1022,7 +1025,7 @@ function dueAtStart(db, task, day, evenHidden, byType) { // for the day snapshot
   if (task.type === 'daily') return true;
   const before = contributions(db, task.id, addDays(day, -1));
   if (task.type === 'one-time') // DUE-3: due tomorrow, due today and overdue join the main list
-    return !!task.dueDate && daysBetween(day, task.dueDate) <= 1 && !oneTimeFinished(task, before) && !oneTimeAsleep(task, day);
+    return (task.autoToday === true || (!!task.dueDate && daysBetween(day, task.dueDate) <= 1)) && !oneTimeFinished(task, before) && !oneTimeAsleep(task, day); // 0.1.21 change 1: "automatically: Yes" every day until finished
   if (task.type !== 'recurring') return false;
   if (task.dueEarlyDay === day) return true;
   return recurInfo(task, before, day, createdDayOf(db, task), d => awayOn(db, d)).due;
@@ -1833,6 +1836,13 @@ function setMark(db, taskId, day, kind, on, now, auto) {
 }
 
 // ---------------------------------------------------------------- day change (DAY-8, DAY-10, PLAN-35)
+/** The weekend auto-mark a work task gets at the reset of a Saturday or Sunday ('skip' or 'hide'), or '' (none). */
+function weekendKind(db, t, day) {
+  const wd = weekday(day);
+  if ((wd !== 6 && wd !== 0) || !live(t) || t.archived || t.category !== 'work') return '';
+  if (t.type === 'one-time' && taskState(db, t, day).finished) return '';
+  return t.type === 'daily' || currentGoal(t) ? 'skip' : 'hide';
+}
 function dayChange(db, now) {
   const today = dayFor(now, db.settings.resetHour);
   if (db.meta.lastDay === today) return { ran: false, today };
@@ -1848,16 +1858,10 @@ function dayChange(db, now) {
     const pid = 'planres:' + d;
     if (!db.snaps[pid]) touch(db, 'snaps', { id: pid, day: d, plans: savedPlanTasks(db, d), deletedAt: null }, now);
   }
-  const wd = weekday(today);
-  if (wd === 6 || wd === 0) {
-    Object.values(db.tasks).forEach(t => {
-      if (!live(t) || t.archived || t.category !== 'work') return;
-      if (t.type === 'one-time' && taskState(db, t, today).finished) return;
-      const kind = t.type === 'daily' || currentGoal(t) ? 'skip' : 'hide';
-      const id = t.id + '|' + today + '|' + kind;
-      if (!db.marks[id]) setMark(db, t.id, today, kind, true, now, true);
-    });
-  }
+  Object.values(db.tasks).forEach(t => {
+    const kind = weekendKind(db, t, today);
+    if (kind && !db.marks[t.id + '|' + today + '|' + kind]) setMark(db, t.id, today, kind, true, now, true);
+  });
   { // 0.1.11 change 7: once she has an order, a task new to the list gets its place at the bottom, so it stays put after that
     const list = todayList(db, today).main;
     let max = Math.max(0, ...Object.values(db.tasks).filter(t => live(t) && t.todayOrder != null).map(t => t.todayOrder));
@@ -2035,7 +2039,7 @@ function planActiveOn(plan, day) { return plan.kind === 'oneoff' || !plan.days |
 // 0.1.19 change 2: a Weekly plan is a repeating plan with no chosen days and every: 'week'. It shows every day (like an every-day
 // plan) but refills only at Monday's day reset; older copies without this read it as an every-day plan.
 const planWeekly = plan => !!plan && plan.kind === 'repeat' && plan.every === 'week';
-const weekStartOf = day => addDays(day, -((weekday(day) + 6) % 7)); // the Monday on or before the day
+const weekStartOf = (day, ws) => weekStart(day, ws); // 0.1.21 change 5: the first day of the week by "Weeks start on" (Monday by default)
 function nextActiveDay(plan, day) { for (let i = 0; i <= 7; i++) { const d = addDays(day, i); if (planActiveOn(plan, d)) return d; } return day; }
 function addPlan(db, f, day, now) { // PLAN-14
   const name = String((f && f.name) || '').trim();
@@ -2055,7 +2059,7 @@ function setPlanRepeat(db, planId, kind, days, now, day) { // PLAN-18: change re
   if (oneoff && plan.kind !== 'oneoff') { // review SF2: the one-off window starts now, so old ticks don't come back; rows hidden by a Clear stay cleared
     const d = day || dayFor(new Date(now), db.settings.resetHour);
     planRowsOf(db, planId).forEach(r => {
-      const hidden = !!r.clearedDay && r.clearedDay >= planWindowStart(plan, r, d) && r.clearedDay <= d;
+      const hidden = !!r.clearedDay && r.clearedDay >= planWindowStart(plan, r, d, db.settings.weekStart) && r.clearedDay <= d;
       update(db, 'planRows', r.id, hidden ? { addedDay: d, clearedDay: '', clearedAt: '', deletedAt: iso(now), undone: false, cleared: true } : { addedDay: d, clearedDay: '', clearedAt: '' }, now);
     });
   }
@@ -2100,18 +2104,62 @@ function movePlanRow(db, planId, taskId, beforeTaskId, now) { // PLAN-26: before
   }
   return update(db, 'planRows', id, { order: v }, now);
 }
-function movePlan(db, planId, beforePlanId, now) { // MR-46: drag a plan's tab before another plan's tab, or to the end when beforePlanId is empty
-  if (!live(db.plans[planId]) || planId === beforePlanId) return null;
-  const list = plansList(db).filter(p => p.id !== planId);
+/** 0.1.21 change 3: Reset on What's on today / tomorrow: the day's list goes back to its automatic fill. That day's hand adds,
+ *  removes and order are dropped; nothing else changes (no entry, tick or mark; a day goal and a Clear done stay on their row;
+ *  the lasting order and an earlier day's carried-over add are not that day's). Returns how many records changed. */
+function resetDayList(db, day, now, dry) { // dry: only count what a Reset would change
+  let n = 0;
+  Object.values(db.dayEdits).forEach(e => {
+    if (!live(e) || e.day !== day) return;
+    const hand = e.op === 'add' || e.op === 'remove' || e.op === 'order', ord = e.order != null;
+    if (!hand && !ord) return;
+    n++; if (dry) return;
+    if (e.planGoal || e.hidden || e.reset) update(db, 'dayEdits', e.id, { op: 'keep', order: null }, now); // keep what isn't a hand edit
+    else softDelete(db, 'dayEdits', e.id, now);
+  });
+  // Isabella (0.1.21): a hand-add carried over from an earlier day (MR-37) goes too, and its carry-over ends there, so the list is
+  // the automatic fill. A `reset` mark on that day's record stops carriedAdd from that day on; a new add replaces it.
+  const edits = {};
+  Object.values(db.dayEdits).forEach(x => { if (live(x) && x.day < day && (x.op === 'add' || x.op === 'remove' || x.reset)) (edits[x.taskId] = edits[x.taskId] || []).push(x); });
+  Object.values(db.tasks).forEach(t => {
+    if (!live(t) || t.archived || !edits[t.id] || dueAtStart(db, t, day, true) || !carriedAdd(db, t, day, edits[t.id])) return;
+    const e = dayEditOf(db, day, t.id);
+    if (e && e.reset && e.op === 'keep') return; // already stopped (a dry count after a Reset)
+    n++; if (dry) return;
+    if (e) update(db, 'dayEdits', e.id, { reset: true }, now);
+    else touch(db, 'dayEdits', { id: day + '|' + t.id, day, taskId: t.id, op: 'keep', reset: true, at: iso(now), deletedAt: null }, now);
+  });
+  return n;
+}
+/** 0.1.21 change 2: the saved plans and "What's on tomorrow" ('tomorrow') in tab order, [{id, order}]; What's on today is
+ *  always first and not listed. Tomorrow's place is settings.tomorrowOrder (synced); until she moves it, right after today. */
+function listsOrder(db) {
+  const ps = plansList(db), t = db.settings.tomorrowOrder;
+  const tOrd = typeof t === 'number' ? t : orderBetween(null, ps.length ? ps[0].order : null);
+  return [{ id: 'tomorrow', order: tOrd }].concat(ps.map(p => ({ id: p.id, order: p.order }))).sort((a, b) => a.order - b.order || (a.id === 'tomorrow' ? -1 : b.id === 'tomorrow' ? 1 : 0));
+}
+function movePlan(db, planId, beforePlanId, now) { // MR-46: drag a plan's tab before another plan's tab, or to the end when beforePlanId is empty (0.1.21: 'tomorrow' too)
+  const isT = id => id === 'tomorrow';
+  if ((!isT(planId) && !live(db.plans[planId])) || planId === beforePlanId) return null;
+  const all = listsOrder(db);
+  if (typeof db.settings.tomorrowOrder !== 'number') update(db, 'settings', 'settings', { tomorrowOrder: all.find(x => isT(x.id)).order }, now); // its place is fixed from now on
+  const setOrd = (id, v) => (isT(id) ? update(db, 'settings', 'settings', { tomorrowOrder: v }, now) : update(db, 'plans', id, { order: v }, now));
+  const list = all.filter(p => p.id !== planId);
   const i = beforePlanId ? list.findIndex(p => p.id === beforePlanId) : list.length;
   if (i < 0) return null;
   const a = list[i - 1], b = list[i], v = orderBetween(a ? a.order : null, b ? b.order : null);
   const squeezed = (a && Math.abs(v - a.order) < 1e-6) || (b && Math.abs(b.order - v) < 1e-6);
-  if (squeezed) { // the gap is used up: space the plans out once
-    list.forEach((p, k) => update(db, 'plans', p.id, { order: (k + 1) * 1000 }, now));
+  if (squeezed) { // the gap is used up: space the lists out once
+    list.forEach((p, k) => setOrd(p.id, (k + 1) * 1000));
     return movePlan(db, planId, beforePlanId, now);
   }
-  return update(db, 'plans', planId, { order: v }, now);
+  return setOrd(planId, v);
+}
+/** 0.1.21 change 2: "What's on tomorrow" for the day after today: what the reset will put on it, with her edits for that day
+ *  on top (todayAdd / todayRemove / todayMove on that day). No ticks. */
+function tomorrowView(db, day) {
+  const L = todayList(db, day), row = id => ({ taskId: id, done: false, goal: null, current: null, start: day });
+  return { rows: L.main.map(row), also: L.also.map(row), sleep: [], done: 0, total: L.main.length };
 }
 
 // ---------------------------------------------------------------- plans (slice 2, step 2.2): which rows are done, "What's on today", complete days
@@ -2172,27 +2220,31 @@ function dayDone(db, task, day) { // done on that day, by the same rules as the 
 function dayEditOf(db, day, taskId) { const e = db.dayEdits[day + '|' + taskId]; return live(e) ? e : null; }
 /** "What's on today" for a day (PLAN-9..11, PLAN-39..41, DUE-3): main list and "Also available". */
 function todayList(db, day) {
+  // 0.1.21 change 2: a day after the last reset (What's on tomorrow) reads the weekend auto-marks its reset will write, so
+  // tomorrow shows exactly what it will be. shortcut: the reset's cancelling of an opposite skip / Not today mark is not mirrored.
+  const ahead = !!db.meta.lastDay && day > db.meta.lastDay;
+  const mark = (id, k) => hasMark(db, id, day, k) || (ahead && weekendKind(db, db.tasks[id], day) === k && !db.marks[id + '|' + day + '|' + k]);
   const tasks = Object.values(db.tasks).filter(t => live(t) && !t.archived && (!createdDayOf(db, t) || createdDayOf(db, t) <= day))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
   const main = [], also = [], hand = {}, edits = {};
   let lastOrdDay = '', lastOrd = {}; // 0.1.11 change 7: the latest earlier day's hand order (before todayOrder existed), read as a fallback
   Object.values(db.dayEdits).forEach(x => {
     if (!live(x) || x.day > day) return;
-    if (x.op === 'add' || x.op === 'remove') (edits[x.taskId] = edits[x.taskId] || []).push(x);
+    if (x.op === 'add' || x.op === 'remove' || x.reset) (edits[x.taskId] = edits[x.taskId] || []).push(x); // 0.1.21: a Reset ends a carry-over
     if (x.day < day && x.order != null && x.day >= lastOrdDay) { if (x.day > lastOrdDay) { lastOrdDay = x.day; lastOrd = {}; } lastOrd[x.taskId] = x.order; }
   });
   // Change 8 (Isabella, 0.1.7): a task that is Not today for this day is placed where it would be (dueAtStart evenHidden), in
   // its usual order, then taken out of the main list and Also available into `sleep` (shown at the very bottom), whether it was
   // marked during the day or at the reset. Unmarking it puts it straight back in its place. Skip is unchanged.
   tasks.forEach(t => {
-    if (hasMark(db, t.id, day, 'skip')) return; // 0.1.7 (Isabella): a skipped task leaves What's on today and Also available however it got there (hand-added and removed ones too)
+    if (mark(t.id, 'skip')) return; // 0.1.7 (Isabella): a skipped task leaves What's on today and Also available however it got there (hand-added and removed ones too)
     if (taskAsleep(t, day)) return; // 0.1.20 (ADD-5, C8): asleep, it leaves both lists however it got there (by hand, dragged in, DUE-3) until its wake day
     const e = dayEditOf(db, day, t.id), due = dueAtStart(db, t, day, true);
     if (e && e.op === 'remove') { // P-BUG-3 (Isabella, replaces MR-37's "a hand-added one leaves"): any task taken out of today goes to "Also available" for the day, so it can be added back
       if (!(t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(day, -1))))) also.push(t.id);
       return;
     }
-    const c = e && e.op === 'add' ? e : !due && carriedAdd(db, t, day, edits[t.id]); // MR-37 (restored, P-BUG-5): a hand-added task stays every day until done
+    const c = e && e.op === 'add' ? e : !due && !(e && e.reset) && carriedAdd(db, t, day, edits[t.id]); // MR-37 (restored, P-BUG-5): a hand-added task stays every day until done
     if (c) hand[t.id] = c.at;
     const kept = !due && !c && contributions(db, t.id, day, day).some(x => x.done > 0 && x.listed); // 0.1.11 change 11 rule 3: done on the list that day, it stays (crossed off)
     if (due || c || kept) { main.push(t.id); return; }
@@ -2218,7 +2270,7 @@ function todayList(db, day) {
   }
   // Change 8: Not today tasks leave both lists for `sleep`, main ones first, each in its own order. W4: no "Also available"
   // on an Away day, so none of its tasks sleep there either.
-  const hid = id => hasMark(db, id, day, 'hide'), split = m => ({ main: m.filter(id => !hid(id)), also: awayOn(db, day) ? [] : also.filter(id => !hid(id)), sleep: m.filter(hid).concat(awayOn(db, day) ? [] : also.filter(hid)) });
+  const hid = id => mark(id, 'hide'), split = m => ({ main: m.filter(id => !hid(id)), also: awayOn(db, day) ? [] : also.filter(id => !hid(id)), sleep: m.filter(hid).concat(awayOn(db, day) ? [] : also.filter(hid)) });
   // hand-added tasks go after the automatic ones, in the order they were added
   const auto = main.filter(id => !hand[id]), added = main.filter(id => hand[id]).sort((a, b) => (hand[a] < hand[b] ? -1 : 1));
   // WB-20: "Also available" in her own order (alsoOrder on the task, kept and synced like plan order); tasks never moved keep their place after it
@@ -2303,7 +2355,7 @@ function todayMove(db, day, taskId, beforeTaskId, now) {
     if (e) update(db, 'dayEdits', e.id, { order }, now);
     else touch(db, 'dayEdits', { id: day + '|' + id, day, taskId: id, op: 'order', order, at: iso(now), deletedAt: null }, now);
   });
-  if (day >= dayFor(now || new Date(), db.settings.resetHour)) writeTodayOrder(db, rest, now);
+  if (day === dayFor(now || new Date(), db.settings.resetHour)) writeTodayOrder(db, rest, now); // 0.1.21 change 2: a reorder on What's on tomorrow is that day's own (today keeps its order)
   return { ok: true };
 }
 /** WB-20: move a task in that day's "Also available" before another (or to the end). The order is stored on the tasks
@@ -2319,33 +2371,39 @@ function alsoMove(db, day, taskId, beforeTaskId, now) {
   return { ok: true };
 }
 /** PLAN-27 "Move to": from one list to another. 'today' is "What's on today" (for that day only), 'also' its Also-available list
- *  (nothing to take it out of). A plan goal travels with the task between your own plans. */
+ *  (nothing to take it out of). A plan goal travels with the task between your own plans. 0.1.21: 'tomorrow' is What's on
+ *  tomorrow (the day after today, its own edits); 'talso' its Also available. */
+const dayListDay = (db, id, day, now) => (id === 'tomorrow' || id === 'talso' ? addDays(dayFor(now || new Date(), db.settings.resetHour), 1) : day);
+const isDayList = id => id === 'today' || id === 'tomorrow';
+const noRow = id => isDayList(id) || id === 'also' || id === 'talso';
+function listAdd(db, toId, taskId, day, now) { return isDayList(toId) ? todayAdd(db, dayListDay(db, toId, day, now), taskId, now) : addToPlan(db, toId, taskId, day, now); }
 function moveToPlan(db, fromId, toId, taskId, day, now) {
-  if (fromId === toId || toId === 'also' || !live(db.tasks[taskId])) return null;
-  if (toId !== 'today' && !live(db.plans[toId])) return null;
-  const old = fromId !== 'today' && fromId !== 'also' ? db.planRows[planRowId(fromId, taskId)] : null, goal = live(old) ? old.planGoal : null;
-  const r = toId === 'today' ? todayAdd(db, day, taskId, now) : addToPlan(db, toId, taskId, day, now);
+  if (fromId === toId || toId === 'also' || toId === 'talso' || !live(db.tasks[taskId])) return null;
+  if (!isDayList(toId) && !live(db.plans[toId])) return null;
+  const old = !noRow(fromId) ? db.planRows[planRowId(fromId, taskId)] : null, goal = live(old) ? old.planGoal : null;
+  const r = listAdd(db, toId, taskId, day, now);
   if (!r) return null;
-  if (goal && toId !== 'today' && !r.already) setPlanGoal(db, toId, taskId, goal.target, now);
-  if (fromId === 'today') todayRemove(db, day, taskId, now);
-  else if (fromId !== 'also') removeFromPlan(db, fromId, taskId, now);
+  if (goal && !isDayList(toId) && !r.already) setPlanGoal(db, toId, taskId, goal.target, now);
+  if (isDayList(fromId)) todayRemove(db, dayListDay(db, fromId, day, now), taskId, now); // that day only
+  else if (!noRow(fromId)) removeFromPlan(db, fromId, taskId, now);
   return { already: !!r.already };
 }
-/** 0.1.18 change 6 "Copy to…": put the task in another list too and keep it where it is. Already there: nothing changes
+/** 0.1.18 change 6 "Copy to.": put the task in another list too and keep it where it is. Already there: nothing changes
  *  ({already: true}). A plan goal is copied with it between your own plans. Being in a saved plan never hides a task (change 5). */
 function copyToPlan(db, fromId, toId, taskId, day, now) {
-  if (toId === fromId || toId === 'also' || !live(db.tasks[taskId])) return null; // not to its own list
-  if (toId !== 'today' && !live(db.plans[toId])) return null;
-  if (inList(db, toId, taskId, day)) return { already: true };
-  const old = fromId !== 'today' && fromId !== 'also' ? db.planRows[planRowId(fromId, taskId)] : null, goal = live(old) ? old.planGoal : null;
-  const r = toId === 'today' ? todayAdd(db, day, taskId, now) : addToPlan(db, toId, taskId, day, now);
+  if (toId === fromId || toId === 'also' || toId === 'talso' || !live(db.tasks[taskId])) return null; // not to its own list
+  if (!isDayList(toId) && !live(db.plans[toId])) return null;
+  if (inList(db, toId, taskId, day, now)) return { already: true };
+  const old = !noRow(fromId) ? db.planRows[planRowId(fromId, taskId)] : null, goal = live(old) ? old.planGoal : null;
+  const r = listAdd(db, toId, taskId, day, now);
   if (!r) return null;
-  if (goal && !r.already && toId !== 'today') setPlanGoal(db, toId, taskId, goal.target, now); // the copy gets the plan goal too
+  if (goal && !r.already && !isDayList(toId)) setPlanGoal(db, toId, taskId, goal.target, now); // the copy gets the plan goal too
   return { already: !!r.already };
 }
-/** 0.1.18 change 6: is the task in that list ('today' = that day's What's on today, else a saved plan, cleared rows not counted)? */
-function inList(db, listId, taskId, day) {
-  if (listId === 'today') return todayList(db, day).main.indexOf(taskId) >= 0;
+/** 0.1.18 change 6: is the task in that list ('today' = that day's What's on today, 'tomorrow' = What's on tomorrow, else a saved
+ *  plan, cleared rows not counted)? */
+function inList(db, listId, taskId, day, now) {
+  if (isDayList(listId)) return todayList(db, dayListDay(db, listId, day, now)).main.indexOf(taskId) >= 0;
   const row = db.planRows[planRowId(listId, taskId)];
   return !!(row && live(row) && !row.clearedDay);
 }
@@ -2422,9 +2480,9 @@ function planDoneOf(db, day) { // {n, done}: that day's What's on today, its siz
  *  plan with chosen days (so its off days keep the last ticks); the day it was added for a one-off plan. */
 // MR-47 (replaces PLD-2): on a day a plan with chosen days doesn't run, its window is its NEXT run day, which is after the day
 // being viewed, so nothing in it is ticked yet: the plan shows how that day will start. Its own run days show their own ticks.
-function planWindowStart(plan, row, day) {
+function planWindowStart(plan, row, day, ws) {
   if (plan.kind === 'oneoff') return row.addedDay || day;
-  if (planWeekly(plan)) return weekStartOf(day); // 0.1.19 change 2: refilled at Monday's reset, kept as it is the rest of the week
+  if (planWeekly(plan)) return weekStartOf(day, ws); // 0.1.19 change 2: refilled at the reset on the week's first day (0.1.21 change 5: "Weeks start on"), kept as it is the rest of the week
   if (!plan.days || !plan.days.length) return day;
   return nextActiveDay(plan, day);
 }
@@ -2439,7 +2497,7 @@ function planView(db, planId, day, today) {
   planRowsOf(db, planId).forEach(r => {
     const t = db.tasks[r.taskId];
     if (!live(t) || t.archived) return; // DET-22 / MN-8: a deleted task is in no plan; Undo brings its rows back as they were
-    let start = planWindowStart(plan, r, day);
+    let start = planWindowStart(plan, r, day, db.settings.weekStart);
     if (today && day < today && start > day) start = day; // P-BUG-6
     if (r.clearedDay && r.clearedDay >= start && r.clearedDay <= day) return; // PLAN-16: cleared until the next refill
     if (plan.kind === 'repeat' && t.type === 'one-time' && oneTimeFinished(t, contributions(db, t.id, addDays(start, -1)))) return; // PLAN-19
@@ -2507,7 +2565,7 @@ function recentlyCleared(db, planId, day, now) {
     const since = new Date(new Date(now).getTime() - CLEARED_DAYS * 86400000).toISOString();
     Object.values(db.planRows).forEach(r => {
       if (r.planId !== planId || !ok(r.taskId)) return;
-      if (plan.kind === 'repeat' && live(r) && r.clearedDay && r.clearedDay >= planWindowStart(plan, r, day) && r.clearedDay <= day) out.push({ taskId: r.taskId, at: r.clearedAt || '' });
+      if (plan.kind === 'repeat' && live(r) && r.clearedDay && r.clearedDay >= planWindowStart(plan, r, day, db.settings.weekStart) && r.clearedDay <= day) out.push({ taskId: r.taskId, at: r.clearedAt || '' });
       if (plan.kind === 'oneoff' && r.cleared && r.deletedAt && !r.purged && r.deletedAt >= since) out.push({ taskId: r.taskId, at: r.deletedAt });
     });
   }
@@ -3015,7 +3073,7 @@ async function wipeLocal(env) { // env: { ls, idb, stopSync?, closeDbs?, afterLs
 const api = {
   VERSION, APP_NAME, STORAGE, wipeLocal, logOnly, logRuleDone, finishNeeds, oneGoal, COLLS, CATS, CAT_LABEL, TYPES, TYPE_LABEL, DELETED_KEEP_DAYS, TOMBSTONE_RULE,
   esc, rid, iso, clone, looksLikeKey, redact, sortedJson, mergeRec, mergePlan, mergeRecords, dataCounts, syncCheck, sharedOf, setShared, mergeShared, validTz, tzDay, tzMoment, normTime, remindersDue, reminderLog, reminderDiagnostics, reminderMove, reminderOffPast, hashId, shardPath, shardFiles, fromShards, adoptRemote, startEpoch,
-  dayKey, parseDay, addDays, daysBetween, weekday, weekStart, monthLead, weekLetters, periodStart, periodEnd, daysInMonth, dayFor, nextResetMoment, fromFakeZ, restoreViewDay,
+  dayKey, parseDay, addDays, daysBetween, weekday, weekStart, calStart, monthLead, weekLetters, periodStart, periodEnd, daysInMonth, dayFor, nextResetMoment, fromFakeZ, restoreViewDay,
   fmtDay, fmtMonthDay, pickerLabel, relDay, fmtMinutes, fmtSecs, pcts100, MONTH_LONG,
   newDb, live, touch, update, transact, undo, softDelete, restore, recentlyDeleted, purgeOld,
   takeUnsaved, putBackUnsaved, allRows, fromRows, serialize, deserialize, headerRow,
@@ -3037,7 +3095,7 @@ const api = {
   applyChip, matchTask, buildTasksView,
   gestureStart, gestureMove, gestureHold, gestureEnd, HOLD_MS,
   isOldMarker, convertOld, previewImport, topLevelEntries,
-  plansList, planActiveOn, planWeekly, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan,
+  plansList, planActiveOn, planWeekly, nextActiveDay, addPlan, renamePlan, setPlanRepeat, deletePlan, planRowsOf, addToPlan, removeFromPlan, setPlanGoal, movePlanRow, movePlan, listsOrder, tomorrowView, resetDayList,
   todayList, todayAdd, todayRemove, todayHide, setTodayGoal, lastCompletionIn, todayMove, alsoMove, moveToPlan, copyToPlan, inList, recentlyCleared, putBack, todayView,
   timerStart, taskWorth, doneBonus, timerAutoPoints, timerPoints, timerSetPoints, planTimerSetPoints, timerPause, timerResume, timerTotals, timerPhase, timerPhases, overrunOffer, shortenOffer, timerSwitch, planTimerMove, timerRatePoints, timerFinish, fmtClock, fmtLong,
   setLive, liveFromTimer, planTimerStart, planCurSec, planItem, planItemPoints, planTimerDone, planTimerSkip, planTimerUp, planTimerFinish, planView, planWindowStart, isCompleteDay, completeDayState, listMust, setListMust, clearPlan, dayDone

@@ -194,6 +194,11 @@ function applyTheme() {
   document.documentElement.classList.toggle('theme-dark', name === 'dark'); // 0.1.18 change 1: the app's dark colours whatever the phone's setting
   let m = document.querySelector('meta[name="theme-color"]'); if (!m) { m = document.createElement('meta'); m.name = 'theme-color'; document.head.appendChild(m); }
   m.content = vars ? vars['--accent'] : (name === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches ? '#111318' : '#f9fafb'); // SET-8: the phone's status bar follows
+  // 0.1.21 change 4: this device's Look as it was drawn, for index.html's head script to apply before the first paint (no flash
+  // of the default). The phone-follows default stores nothing: the stylesheet already follows the phone.
+  const bg = vars ? vars['--bg'] : name === 'dark' ? '#111318' : '';
+  st.background = bg;
+  try { if (vars || name === 'dark') localStorage.setItem('dbeta.look', JSON.stringify({ vars, dark: name === 'dark', bg, meta: m.content })); else localStorage.removeItem('dbeta.look'); } catch (e) { /* private mode: the page just draws as before */ }
   S.themeShown = name;
 }
 let AUDIO = null; // THM-5: one audio context for the whole session (a new one per sound stopped working after ~6)
@@ -772,7 +777,7 @@ function renderBanners() {
  *  highlighted day, min / max: the first and last day that can be picked ('' = no limit), months: start on the month grid,
  *  onDay(k), onMonth(y, m) (only with months: picking a month ends it)}. Returns a click handler for buttons inside `box`. */
 function jumpCal(box, o) {
-  const td = today(), ws = S.db.settings.weekStart, p2 = n => String(n).padStart(2, '0'), min = o.min || '', max = o.max || '';
+  const td = today(), ws = C.calStart(S.db), p2 = n => String(n).padStart(2, '0'), min = o.min || '', max = o.max || '';
   const by = +o.base.slice(0, 4), bm = +o.base.slice(5, 7), J = { y: by, m: bm, view: o.months ? 'months' : 'days' };
   const mi = (y, m) => y * 12 + m, last = (y, m) => y + '-' + p2(m) + '-' + p2(new Date(y, m, 0).getDate()), firstOf = (y, m) => y + '-' + p2(m) + '-01';
   const monthOff = (y, m) => (max && firstOf(y, m) > max) || (min && last(y, m) < min); // nothing in that month can be picked
@@ -947,7 +952,7 @@ function renderHistory() {
 function planLabel(p) { // PLAN-5: what kind of plan it is
   if (!p) return 'Refills at ' + (resetHour() === 0 ? 'midnight' : resetHour() + 'am');
   if (p.kind === 'oneoff') return 'One-off';
-  if (C.planWeekly(p)) return 'Repeats weekly · Mon'; // 0.1.19 change 2
+  if (C.planWeekly(p)) return 'Repeats weekly · ' + (S.db.settings.weekStart === 'sun' ? 'Sun' : 'Mon'); // 0.1.19 change 2; 0.1.21 change 5: the week's first day
   if (!p.days || !p.days.length) return 'Repeats every day';
   return 'Repeats ' + [1, 2, 3, 4, 5, 6, 0].filter(d => p.days.indexOf(d) >= 0).map(d => WDS[d]).join(', ');
 }
@@ -989,10 +994,15 @@ function planSleepHtml(id) {
   const t = S.db.tasks[id];
   return '<div class="psleep" data-psleep="' + esc(id) + '" role="button" tabindex="0"><span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span><span class="rback">🚫 not today</span></div>';
 }
+const tmrDay = () => C.addDays(today(), 1); // 0.1.21 change 2: What's on tomorrow is always the day after the real today
+function planTmrRowHtml(id, pid) { // 0.1.21 change 2: a row on What's on tomorrow: no tick, nothing logged there
+  const t = S.db.tasks[id];
+  return '<div class="prow tmr" data-prow="' + esc(id) + '" data-plan="' + pid + '"><span class="dot cat-' + t.category + '"></span><span class="nm">' + esc(t.name) + '</span></div>';
+}
 function renderPlan() {
   const p = $('pane-plan'), day = S.viewDay, plans = C.plansList(S.db);
-  if (S.ptab !== 'today' && !plans.some(x => x.id === S.ptab)) S.ptab = 'today';
-  const viewOf = id => (id === 'today' ? C.todayView(S.db, day) : C.planView(S.db, id, day, today())); // P-BUG-6: a past day crosses off what was done that day
+  if (S.ptab !== 'today' && S.ptab !== 'tomorrow' && !plans.some(x => x.id === S.ptab)) S.ptab = 'today';
+  const viewOf = id => (id === 'today' ? C.todayView(S.db, day) : id === 'tomorrow' ? C.tomorrowView(S.db, tmrDay()) : C.planView(S.db, id, day, today())); // P-BUG-6: a past day crosses off what was done that day; 0.1.21 change 2
   const left = id => planRowsShown(viewOf(id)).rows.filter(r => !r.done).length;
   const cats = [['all', 'All', ''], ...C.CATS.map(k => [k, C.CAT_LABEL[k], CAT_ICON[k] + ' '])];
   let h = '<div class="prow4">' + cats.map(([k, l, i]) => '<button class="chip' + ((S.pcat || 'all') === k ? ' on' : '') + (k !== 'all' ? ' c-' + k : '') + '" data-pcat="' + k + '"><b>' + i + esc(l) + '</b></button>').join('') + '</div>';
@@ -1000,14 +1010,22 @@ function renderPlan() {
   const onPlans = plans.filter(x => C.planActiveOn(x, day)), offPlans = plans.filter(x => !C.planActiveOn(x, day));
   const offOpen = offPlans.length > 0 && (!!S.offPlans || offPlans.some(x => x.id === S.ptab));
   const tabBtn = (x, sm, cls) => '<button class="ptab' + (cls || '') + (x.id === S.ptab ? ' on' : '') + '" role="tab" data-ptab="' + esc(x.id) + '">' + esc(x.name) + '<small>' + sm + '</small></button>';
-  h += '<div class="ptabs" role="tablist">' + [{ id: 'today', name: "What's on today" }].concat(onPlans).map(x => tabBtn(x, left(x.id))).join('') +
+  const onTabs = C.listsOrder(S.db).map(x => (x.id === 'tomorrow' ? { id: 'tomorrow', name: "What's on tomorrow" } : onPlans.find(q => q.id === x.id))).filter(Boolean); // 0.1.21 change 2: tomorrow's tab sits among the plans
+  h += '<div class="ptabs" role="tablist">' + [{ id: 'today', name: "What's on today" }].concat(onTabs).map(x => tabBtn(x, left(x.id))).join('') +
     (offPlans.length ? '<button class="ptab pmore" data-poff aria-expanded="' + offOpen + '">' + (offOpen ? '💤 Hide' : '💤 ' + offPlans.length + ' more') + '<small>not today</small></button>' +
       (offOpen ? offPlans.map(x => tabBtn(x, 'next ' + WDS[C.weekday(C.nextActiveDay(x, day))], ' off')).join('') : '') : '') +
     '<button class="ptab pnew" data-pnew aria-label="New plan">＋</button></div>';
-  const v = viewOf(S.ptab), shown = planRowsShown(v), plan = S.ptab === 'today' ? null : S.db.plans[S.ptab];
+  const v = viewOf(S.ptab), shown = planRowsShown(v), plan = S.ptab === 'today' || S.ptab === 'tomorrow' ? null : S.db.plans[S.ptab];
+  if (S.ptab === 'tomorrow') { // 0.1.21 change 2: no ticks, no timer, no menu; + Add tasks, remove and reorder only
+    h += '<section class="pcard" id="planlist" data-plan="tomorrow"><div class="phead hasreset solo"><h3>What\'s on tomorrow</h3><button class="preset" data-preset>↺ Reset</button><div class="pmeta">' + esc(C.fmtDay(tmrDay(), today())) + ' · ' + shown.rows.length + ' task' + (shown.rows.length === 1 ? '' : 's') + '</div></div>' +
+      (shown.rows.length ? shown.rows.map(r => planTmrRowHtml(r.taskId, 'tomorrow')).join('') : '<div class="empty">Nothing here. Drag a task in.</div>') +
+      '<button class="add padd" data-padd>+ Add tasks</button>' +
+      (shown.also.length ? '<h4 class="also">Also available</h4>' + shown.also.map(r => planTmrRowHtml(r.taskId, 'talso')).join('') : '');
+  } else {
   const n = shown.rows.filter(r => r.done).length, pct = shown.rows.length ? Math.round(n / shown.rows.length * 100) : 0;
-  h += '<section class="pcard" id="planlist" data-plan="' + esc(S.ptab) + '"><div class="phead"><h3>' + esc(plan ? plan.name : S.viewDay === today() ? "What's on today" : 'What was on ' + C.fmtDay(S.viewDay, today())) + '</h3>' + // WB-4
-    '<button class="pmenu" data-pmenu aria-label="Plan menu">⋯</button>' + (v.rows.some(r => !r.done) ? '<button class="prun" data-prun aria-label="Run this plan in a timer">▶</button>' : '') +
+  const canReset = S.ptab === 'today' && S.viewDay === today(); // 0.1.21 change 3: Reset on today (not on a past day's record)
+  h += '<section class="pcard" id="planlist" data-plan="' + esc(S.ptab) + '"><div class="phead' + (canReset ? ' hasreset' : '') + '"><h3>' + esc(plan ? plan.name : S.viewDay === today() ? "What's on today" : 'What was on ' + C.fmtDay(S.viewDay, today())) + '</h3>' + // WB-4
+    '<button class="pmenu" data-pmenu aria-label="Plan menu">⋯</button>' + (canReset ? '<button class="preset" data-preset>↺ Reset</button>' : '') + (v.rows.some(r => !r.done) ? '<button class="prun" data-prun aria-label="Run this plan in a timer">▶</button>' : '') +
     '<div class="pmeta">' + esc(planLabel(plan)) + ' · ' + n + '/' + shown.rows.length + ' done' +
       (plan && !C.planActiveOn(plan, day) ? '<span class="poffnote"> · next run ' + WDS[C.weekday(C.nextActiveDay(plan, day))] + ', nothing ticked yet</span>' : '') + '</div></div>' + // MR-47
     '<div class="pbar big' + (shown.rows.length && n === shown.rows.length ? ' met' : '') + '"><i style="width:' + pct + '%"></i></div>' +
@@ -1017,6 +1035,7 @@ function renderPlan() {
     '<button class="add padd" data-padd>+ Add tasks</button>';
   if (shown.also.length) h += '<h4 class="also">Also available</h4>' + shown.also.map(r => planRowHtml(r, 'also')).join(''); // PLAN-39
   h += shown.sleep.map(r => planSleepHtml(r.taskId)).join(''); // Change 8: Not today tasks sleep at the very bottom
+  }
   const oldRow = p.querySelector('.ptabs'), keep = oldRow ? oldRow.scrollLeft : 0; // the tab row stays where she scrolled it
   p.innerHTML = h + '</section>';
   const newRow = p.querySelector('.ptabs'); if (newRow) newRow.scrollLeft = keep;
@@ -1035,7 +1054,21 @@ function showPlanTab(el) { // a tab (the selected one by default) is brought ful
 
 // ---------------------------------------------------------------- Plan tab (slice 2, step 2.4): adding and removing on "What's on today",
 // the row popup (PLAN-11, PLAN-41) and "This task is complete." (PLAN-25)
-function planRowTap(prw) { const pid = prw.dataset.plan; return pid === 'today' || pid === 'also' ? openPlanRowSheet(prw.dataset.prow, pid) : openPlanGoalSheet(prw.dataset.prow, pid); }
+function openTmrRowSheet(taskId, pid) { // 0.1.21 change 2: a row on What's on tomorrow (pid 'tomorrow' or its Also available, 'talso')
+  const t = S.db.tasks[taskId]; if (!t) return;
+  const also = pid === 'talso', btn = (k, l, cls) => '<button class="' + (cls || 'sec') + ' wide" data-tr="' + k + '">' + l + '</button>';
+  openSheet('<h3>' + esc(t.name) + '</h3>' + (also ? btn('add', '➕ Add to tomorrow\'s list', 'pri') : btn('remove', '➖ Remove from tomorrow') + btn('moveto', '↪️ Move to…') + btn('copyto', '📋 Copy to…')) + btn('detail', 'ℹ️ Task details') +
+    '<div class="btns"><button class="sec" data-tr="close">Close</button></div>');
+  $('sheet').onclick = e => {
+    const b = e.target.closest('[data-tr]'); if (!b) return;
+    const k = b.dataset.tr; closeSheet();
+    if (k === 'add') act('today-add', () => C.todayAdd(S.db, tmrDay(), taskId, new Date()), '➕ Added "' + t.name + '" to tomorrow\'s list');
+    if (k === 'remove') act('today-remove', () => C.todayRemove(S.db, tmrDay(), taskId, new Date()), '➖ Removed "' + t.name + '" from tomorrow');
+    if (k === 'moveto' || k === 'copyto') openMoveTo(taskId, 'tomorrow', k === 'copyto'); // 0.1.21
+    if (k === 'detail') openDetail(taskId);
+  };
+}
+function planRowTap(prw) { const pid = prw.dataset.plan; if (pid === 'tomorrow' || pid === 'talso') return openTmrRowSheet(prw.dataset.prow, pid); return pid === 'today' || pid === 'also' ? openPlanRowSheet(prw.dataset.prow, pid) : openPlanGoalSheet(prw.dataset.prow, pid); }
 function openPlanRowSheet(taskId, pid) { // tap a row (not its ✓) or right-click it
   const t = S.db.tasks[taskId]; if (!t) return;
   const also = pid === 'also', today = pid === 'today';
@@ -1087,7 +1120,7 @@ function planRepeatHtml(st) { // the Repeats choice shared by "New plan" and "Re
   const o = (v, l) => '<button type="button" class="opt' + (st.rep === v ? ' on' : '') + '" data-prep="' + v + '">' + l + '</button>';
   return '<label>Repeats</label><div class="opts">' + o('every', 'Every day') + o('weekly', 'Weekly') + o('days', 'On these days') + o('oneoff', 'One-off') + '</div>' +
     (st.rep === 'days' ? '<div class="opts wd">' + [1, 2, 3, 4, 5, 6, 0].map(d => '<button type="button" class="opt' + (st.days.indexOf(d) >= 0 ? ' on' : '') + '" data-pday="' + d + '">' + WDS[d] + '</button>').join('') + '</div>' : '') +
-    '<div class="hint">' + (st.rep === 'oneoff' ? 'Stays as it is until you clear it.' : 'Refills at the day reset' + (st.rep === 'days' ? ' on the days you pick.' : st.rep === 'weekly' ? ' on Mondays.' : ', every day.')) + '</div>';
+    '<div class="hint">' + (st.rep === 'oneoff' ? 'Stays as it is until you clear it.' : 'Refills at the day reset' + (st.rep === 'days' ? ' on the days you pick.' : st.rep === 'weekly' ? (S.db.settings.weekStart === 'sun' ? ' on Sundays.' : ' on Mondays.') : ', every day.')) + '</div>';
 }
 function openPlanForm(planId) { // "+" tab (new) or ⋯ → Rename / Repeat days (edit)
   const p = planId ? S.db.plans[planId] : null;
@@ -1208,7 +1241,8 @@ function pickInfo(t) { // MR-54: one short line per picker row, so similar names
   return C.CAT_LABEL[t.category];
 }
 function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a row to select or unselect it; applied together on Done (one Undo)
-  const inPlan = new Set(pid === 'today' ? C.todayList(S.db, S.viewDay).main : C.planView(S.db, pid, S.viewDay, today()).rows.map(r => r.taskId));
+  const lday = pid === 'tomorrow' ? tmrDay() : S.viewDay, dayList = pid === 'today' || pid === 'tomorrow'; // 0.1.21 change 2: tomorrow's list is a day list too
+  const inPlan = new Set(dayList ? C.todayList(S.db, lday).main : C.planView(S.db, pid, S.viewDay, today()).rows.map(r => r.taskId));
   const chosen = new Set(inPlan);
   const tasks = Object.values(S.db.tasks).filter(t => C.live(t) && !t.archived && (inPlan.has(t.id) || !(t.type === 'one-time' && C.taskState(S.db, t, S.viewDay).finished))) // finished one-time tasks are left out (one already in the plan stays, so it can be taken out)
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
@@ -1233,7 +1267,7 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
     const add = [...chosen].filter(id => !inPlan.has(id)).length, rem = [...inPlan].filter(id => !chosen.has(id)).length;
     return '<b>' + chosen.size + ' selected</b>' + (add || rem ? ' · ' + [add ? 'adds ' + add : '', rem ? 'removes ' + rem : ''].filter(Boolean).join(', ') : '');
   };
-  const pname = pid === 'today' ? "What's on today" : S.db.plans[pid].name;
+  const pname = pid === 'today' ? "What's on today" : pid === 'tomorrow' ? "What's on tomorrow" : S.db.plans[pid].name;
   // 0.1.15 change 2 (Isabella): search first, then the category row and the section row together
   openSheet('<h3>Add to ' + esc(pname) + '</h3>' + searchBox('<input id="pk_q" type="search" placeholder="Search tasks" autocomplete="off" aria-label="Search tasks">') +
     '<div class="pkcats" id="pk_cats">' + cats() + '</div><div class="pkchips" id="pk_chips">' + chips() + '</div><div id="pk_list" class="pklist">' + list() + '</div>' +
@@ -1253,8 +1287,8 @@ function openPlanPicker(pid) { // "+ Add tasks" (MR-54, design-prep mock): tap a
     if (!add.length && !rem.length) return;
     const now = new Date();
     act('plan-pick', () => {
-      add.forEach(id => pid === 'today' ? C.todayAdd(S.db, S.viewDay, id, now) : C.addToPlan(S.db, pid, id, S.viewDay, now));
-      rem.forEach(id => pid === 'today' ? C.todayRemove(S.db, S.viewDay, id, now) : C.removeFromPlan(S.db, pid, id, now));
+      add.forEach(id => dayList ? C.todayAdd(S.db, lday, id, now) : C.addToPlan(S.db, pid, id, S.viewDay, now));
+      rem.forEach(id => dayList ? C.todayRemove(S.db, lday, id, now) : C.removeFromPlan(S.db, pid, id, now));
     }, (add.length ? 'Added ' + add.length : '') + (add.length && rem.length ? ', ' : '') + (rem.length ? 'removed ' + rem.length : ''));
   };
 }
@@ -1300,7 +1334,7 @@ function planDragStart() {
   const ph = document.createElement('div'); ph.className = 'drag-placeholder'; ph.style.height = r.height + 'px';
   row.parentNode.insertBefore(ph, row); row.style.display = 'none';
   Object.assign(PG, { clone: cl, ph, offX: PG.g.x0 - r.left, offY: PG.g.y0 - r.top, tab: null, into: PG.from });
-  if (PG.from === 'today' && !document.querySelector('#planlist h4.also')) { // WB-21: an empty "Also available" still takes a drop while dragging
+  if ((PG.from === 'today' || PG.from === 'tomorrow') && !document.querySelector('#planlist h4.also')) { // WB-21: an empty "Also available" still takes a drop while dragging
     const h = document.createElement('h4'); h.className = 'also tmp'; h.textContent = 'Also available'; $('planlist').appendChild(h);
   }
   buzz(); // feedback that the drag has started
@@ -1310,14 +1344,15 @@ function planDragMove(x, y) {
   PG.clone.style.left = (x - PG.offX) + 'px'; PG.clone.style.top = (y - PG.offY) + 'px';
   document.querySelectorAll('.ptab.drop').forEach(b => b.classList.remove('drop')); PG.tab = null;
   const el = document.elementFromPoint(x, y), tab = el && el.closest('.ptab[data-ptab]');
-  if (tab && tab.dataset.ptab !== S.ptab) { tab.classList.add('drop'); PG.tab = tab.dataset.ptab; PG.ph.style.display = 'none'; return; } // PLAN-27
+  if (tab && tab.dataset.ptab !== S.ptab && tab.dataset.ptab !== 'tomorrow' && S.ptab !== 'tomorrow') { tab.classList.add('drop'); PG.tab = tab.dataset.ptab; PG.ph.style.display = 'none'; return; } // PLAN-27; 0.1.21 change 2: tomorrow's tab takes no row drops
   PG.ph.style.display = '';
   const h4 = document.querySelector('#planlist h4.also');
-  const list = (PG.from === 'also' || PG.from === 'today') && h4 && y >= h4.getBoundingClientRect().top ? 'also' // WB-20 reorder, WB-21 drag down
-    : PG.from === 'also' ? 'today' : PG.from;
+  const tm = PG.from === 'tomorrow' || PG.from === 'talso'; // 0.1.21 change 2: tomorrow's two lists work like today's
+  const list = (PG.from === 'also' || PG.from === 'today' || tm) && h4 && y >= h4.getBoundingClientRect().top ? (tm ? 'talso' : 'also') // WB-20 reorder, WB-21 drag down
+    : PG.from === 'also' ? 'today' : PG.from === 'talso' ? 'tomorrow' : PG.from;
   PG.into = list;
-  if (list === 'also') {
-    const rows = planRowsIn('also').filter(c => c !== PG.row);
+  if (list === 'also' || list === 'talso') {
+    const rows = planRowsIn(list).filter(c => c !== PG.row);
     const nx = rows.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
     if (nx) { if (PG.ph.nextElementSibling !== nx) nx.before(PG.ph); return; }
     const end = rows[rows.length - 1] || h4; if (end.nextElementSibling !== PG.ph) end.after(PG.ph); return;
@@ -1326,7 +1361,7 @@ function planDragMove(x, y) {
   const next = items.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
   if (next) { if (PG.ph.nextElementSibling !== next) next.before(PG.ph); return; }
   const last = items[items.length - 1];
-  if (last) { if (last.nextElementSibling !== PG.ph) last.after(PG.ph); } else if (h4 && list === 'today') h4.before(PG.ph);
+  if (last) { if (last.nextElementSibling !== PG.ph) last.after(PG.ph); } else if (h4 && (list === 'today' || list === 'tomorrow')) h4.before(PG.ph);
 }
 function planPointerMove(e) {
   PG.x = e.clientX; PG.y = e.clientY;
@@ -1362,9 +1397,19 @@ function planPointerUp(e) {
 function planDrop(cur, d) {
   const t = S.db.tasks[cur.id]; if (!t) return;
   const now = new Date(), day = S.viewDay;
+  if ((cur.from === 'tomorrow' || cur.from === 'talso') && !d.menu) { // 0.1.21 change 2: dragging on What's on tomorrow, for that day only
+    const td = tmrDay();
+    if (d.tab) return refused();
+    if (d.list === 'talso') return cur.from === 'tomorrow' ? act('today-remove', () => C.todayRemove(S.db, td, t.id, now), '➖ Removed "' + t.name + '" from tomorrow') : 'same';
+    if (cur.from === 'talso') return act('today-add', () => { C.todayAdd(S.db, td, t.id, now); C.todayMove(S.db, td, t.id, d.before, now); }, '➕ Added "' + t.name + '" to tomorrow\'s list');
+    const was = planRowsIn('tomorrow').map(r => r.dataset.prow), want = was.filter(id => id !== t.id);
+    want.splice(d.before ? want.indexOf(d.before) : want.length, 0, t.id);
+    if (want.join() === was.join()) return 'same';
+    return act('today-move', () => C.todayMove(S.db, td, t.id, d.before, now));
+  }
   if (d.tab) {
-    if (d.tab !== 'today' && !C.live(S.db.plans[d.tab])) return refused(); // 0.1.14 change 8: that plan is gone
-    const name = d.tab === 'today' ? "What's on today" : (S.db.plans[d.tab] || {}).name;
+    if (d.tab !== 'today' && d.tab !== 'tomorrow' && !C.live(S.db.plans[d.tab])) return refused(); // 0.1.14 change 8: that plan is gone
+    const name = d.tab === 'today' ? "What's on today" : d.tab === 'tomorrow' ? "What's on tomorrow" : (S.db.plans[d.tab] || {}).name;
     if (cur.from === 'also') return act('plan-move', () => C.moveToPlan(S.db, cur.from, d.tab, t.id, day, now), '📋 Added to "' + name + '"');
     // 0.1.18 change 6: "Copy to…" keeps it here (already there: nothing changes); "Move to…" and a drag onto a plan's tab move it.
     // Each toast's Undo reverts exactly what that change did (one transaction).
@@ -1434,18 +1479,18 @@ function tabPointerUp(e) {
   if (!cur.drag) return; // a tap: the click that follows opens the tab
   dragJustEnded = Date.now();
   if (cur.before === undefined) return;
-  const ids = C.plansList(S.db).map(p => p.id), want = ids.filter(id => id !== cur.id);
+  const ids = C.listsOrder(S.db).map(p => p.id), want = ids.filter(id => id !== cur.id); // 0.1.21 change 2: tomorrow's tab moves among the plans
   want.splice(cur.before ? want.indexOf(cur.before) : want.length, 0, cur.id);
   if (want.join() === ids.join()) return refuseIfOutside(e, document.querySelector('#pane-plan .ptabs')); // dropped where it was (0.1.14 change 8: say so when released away from the row)
-  act('plan-order', () => C.movePlan(S.db, cur.id, cur.before, new Date()), '↔️ Moved "' + S.db.plans[cur.id].name + '"');
+  act('plan-order', () => C.movePlan(S.db, cur.id, cur.before, new Date()), '↔️ Moved "' + (cur.id === 'tomorrow' ? "What's on tomorrow" : S.db.plans[cur.id].name) + '"');
 }
 function openMoveTo(taskId, from, copy) { // PLAN-27 "Move to…", the way without dragging; 0.1.18 change 6: also "Copy to…" (copy = true)
   const t = S.db.tasks[taskId]; if (!t) return;
-  const opts = [{ id: 'today', name: "What's on today" }].concat(C.plansList(S.db)).filter(p => p.id !== from && !(from === 'also' && p.id === 'today'));
+  const opts = [{ id: 'today', name: "What's on today" }, { id: 'tomorrow', name: "What's on tomorrow" }].concat(C.plansList(S.db)).filter(p => p.id !== from && !(from === 'also' && p.id === 'today')); // 0.1.21: tomorrow too
   openSheet('<h3>' + (from === 'also' ? 'Add' : copy ? 'Copy' : 'Move') + ' "' + esc(t.name) + '" to</h3>' +
     (opts.length ? opts.map(p => '<button class="sec wide" data-mv="' + esc(p.id) + '">' + esc(p.name) + '</button>').join('') : '<div class="hint">No other plans yet.</div>') +
     '<div class="btns"><button class="sec" data-mv="">Cancel</button></div>');
-  $('sheet').onclick = e => { const b = e.target.closest('[data-mv]'); if (!b) return; closeSheet(); if (b.dataset.mv) planDrop({ id: taskId, from }, { tab: b.dataset.mv, copy: !!copy }); };
+  $('sheet').onclick = e => { const b = e.target.closest('[data-mv]'); if (!b) return; closeSheet(); if (b.dataset.mv) planDrop({ id: taskId, from }, { tab: b.dataset.mv, copy: !!copy, menu: true }); };
 }
 
 // ---------------------------------------------------------------- timers (slice 3, steps 3.2 and 3.3): Stopwatch and Pomodoro (TMR-1..20)
@@ -2511,7 +2556,7 @@ const PERIODS = [['day', 'per day'], ['week', 'per week'], ['month', 'per month'
 function formState(t) {
   const g = t ? C.currentGoal(t) : null;
   const extra = t ? { repeat: t.repeat || 'interval', weekdays: (t.weekdays || []).slice(), dueDate: t.dueDate || '', steps: (t.steps || []).map(s => ({ id: s.id, text: s.text })), away: t.awayMode || 'keep', tab: 'basics',
-    auto: t.type !== 'one-time' && typeof t.autoToday === 'boolean' ? (t.autoToday ? 'on' : 'off') : '' } // H: '' follows the type's own rule
+    auto: typeof t.autoToday === 'boolean' ? (t.autoToday ? 'on' : 'off') : '' } // H: '' follows the type's own rule
     : { repeat: 'interval', weekdays: [], dueDate: '', steps: [], away: 'keep', tab: 'basics', auto: '' };
   return Object.assign(extra, formState0(t, g));
 }
@@ -2590,7 +2635,7 @@ function formHtml(st, mode) {
   if (mode !== 'edit') a += '<label>Checklist (optional)</label><div class="steps-ed">' + st.steps.map((s, i) => '<div class="steprow" data-si="' + i + '"><span class="shandle" aria-label="Drag to reorder">⋮⋮</span><input name="step_' + i + '" value="' + esc(s.text) + '" placeholder="Step"><button type="button" class="opt" data-sdel="' + i + '" aria-label="Remove step">✕</button></div>').join('') +
     '</div><button type="button" class="link" data-f="addstep">+ Add step</button>'; // CHK-1
   if (st.type === 'recurring') a += '<label>While I\'m away</label>' + opts('away', [['keep', 'Keeps its schedule'], ['pause', 'Pauses while I\'m away']], st.away === 'pause' ? 'pause' : 'keep'); // AWAY-3
-  if (st.type !== 'one-time') a += '<label>Add to What\'s on today automatically</label>' + // H (Dec 2): defaults to the type's own rule
+  a += '<label>Add to What\'s on today automatically</label>' + // H (Dec 2): defaults to the type's own rule; 0.1.21 change 1: one-time too (No)
     opts('auto', [['on', st.type === 'recurring' ? 'Yes, when due' : 'Yes, every day'], ['off', 'No, I add it myself']], st.auto || (C.autoTodayDefault(st.type) ? 'on' : 'off'));
   h += '<label>What do you log?</label>' + opts('log', [['done', 'Just done'], ['time', 'Time'], ['count', 'Count']], st.log);
   if (st.log === 'count') h += '<label>Count unit</label><input name="unit" placeholder="e.g. pages" value="' + esc(st.unit) + '">';
@@ -2761,7 +2806,7 @@ function fieldsFrom(st) {
     dueDate: st.type === 'one-time' ? st.dueDate || '' : '', steps: st.steps.filter(s => String(s.text).trim()),
     name: String(st.name).trim(), category: st.cat, type: st.type, cadenceDays: st.type === 'recurring' && st.repeat !== 'weekdays' ? Math.max(1, Math.round(+st.every) || 1) : 0,
     sleepUntil: st.type === 'one-time' || st.type === 'recurring' ? st.sleep || '' : '', /* 0.1.11 change 8: saving a recurring task keeps its sleep */ awayMode: st.type === 'recurring' && st.away === 'pause' ? 'pause' : 'keep', group,
-    autoToday: st.type === 'one-time' || !st.auto ? null : st.auto === 'on', /* H: core keeps it only when it differs from the type's rule */
+    autoToday: !st.auto ? null : st.auto === 'on', /* H: core keeps it only when it differs from the type's rule */
     log: st.log, unit: st.log === 'count' ? String(st.unit).trim() : '', points, goal,
     reminder: st.rem.on ? Object.assign({}, st.rem) /* 0.1.12 change 4: the frequency she sees (recurring tasks get the picker too) */ : (st.rem.on === false && st.hadRem ? Object.assign({}, st.rem, { on: false }) : null)
   };
@@ -3004,7 +3049,8 @@ function renderSettings(p) {
     awayCard() + // WB-1
     '<div class="fcard"><b>Timers</b><label class="chk"><input type="checkbox" id="s_pauto"' + (S.db.settings.pomoAutoExtend ? ' checked' : '') + '> Always adjust the next phase automatically</label><div class="hint">Pomodoro: running over lengthens the next phase, skipping early shortens it, without asking.</div></div>' + // SET-9
     '<div class="fcard"><b>Day</b><label>A new day starts at</label><select id="s_reset">' + hours.map(i => '<option value="' + i + '"' + (i === rh ? ' selected' : '') + '>' + lbl(i) + '</option>').join('') + '</select>' +
-      '<label>Week starts on</label><div class="opts" id="s_week">' + [['mon', 'Monday'], ['sun', 'Sunday']].map(([v, l]) => '<button type="button" class="opt' + ((S.db.settings.weekStart === 'sun' ? 'sun' : 'mon') === v ? ' on' : '') + '" data-wks="' + v + '">' + l + '</button>').join('') + '</div>' /* A4: two choices, chips */ + '</div>' + // H0
+      '<label>Calendars start on</label><div class="opts" id="s_cal">' + [['mon', 'Monday'], ['sun', 'Sunday']].map(([v, l]) => '<button type="button" class="opt' + (C.calStart(S.db) === v ? ' on' : '') + '" data-cals="' + v + '">' + l + '</button>').join('') + '</div>' + // 0.1.21 change 5
+      '<label>Weeks start on</label><div class="opts" id="s_week">' + [['mon', 'Monday'], ['sun', 'Sunday']].map(([v, l]) => '<button type="button" class="opt' + ((S.db.settings.weekStart === 'sun' ? 'sun' : 'mon') === v ? ' on' : '') + '" data-wks="' + v + '">' + l + '</button>').join('') + '</div>' /* A4: two choices, chips */ + '</div>' + // H0
     syncCard() + // S5: SET-1 order, after Day
     remindersCard() + // R2: after Sync (SET-1)
     '<div class="fcard"><b>📋 Add tasks from a list</b><button class="sec wide" data-bulk="1">Paste a list of tasks</button><div class="hint">One per line, e.g. "Water plants, home, 3". They\'re added as one-time tasks.</div></div>' + // 0.1.12 change 3
@@ -3984,7 +4030,9 @@ function onClick(e) {
   const t = e.target;
   if (t.closest('#sheet-bg')) return closeSheet(); // NAV-7
   const wk = t.closest('#pane-more [data-wks]');
-  if (wk) { const v = wk.dataset.wks === 'sun' ? 'sun' : 'mon'; if (v !== (S.db.settings.weekStart === 'sun' ? 'sun' : 'mon')) act('week-start', () => C.update(S.db, 'settings', 'settings', { weekStart: v }, new Date()), 'Weeks now start on ' + (v === 'sun' ? 'Sunday' : 'Monday')); return; } // H0, A4
+  if (wk) { const v = wk.dataset.wks === 'sun' ? 'sun' : 'mon'; if (v !== (S.db.settings.weekStart === 'sun' ? 'sun' : 'mon')) act('week-start', () => C.update(S.db, 'settings', 'settings', { weekStart: v, calStart: C.calStart(S.db) }, new Date()), 'Weeks now start on ' + (v === 'sun' ? 'Sunday' : 'Monday')); return; } // H0, A4; 0.1.21 change 5: the calendars keep theirs
+  const cl = t.closest('#pane-more [data-cals]');
+  if (cl) { const v = cl.dataset.cals === 'sun' ? 'sun' : 'mon'; if (v !== C.calStart(S.db)) act('cal-start', () => C.update(S.db, 'settings', 'settings', { calStart: v }, new Date()), 'Calendars now start on ' + (v === 'sun' ? 'Sunday' : 'Monday')); return; } // 0.1.21 change 5
   if (t.closest('#spill')) return openSyncSettings(); // Q2: the pill opens Settings → Sync
   if (t.closest('[data-rmfix]')) { S.tab = 'more'; S.more = 'settings'; render(); const c = $('rm_card'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'start' }); return; } // REM-12
   const rmb = t.closest('#pane-more [data-rm]'); if (rmb) { const k = rmb.dataset.rm; if (k === 'here') return remindersHere(false); if (k === 'key') { const v = ($('rm_key').value || '').trim(); if (v && !/^[A-Za-z0-9_-]{80,100}$/.test(v)) return toast('That doesn\'t look like a reminder public key'); C.setShared(S.db, 'vapidPublic', v, new Date()); save(); render(); return toast(v ? '🔔 Reminder key saved' : 'Reminder key removed'); } return pushAction(k); }
@@ -4012,6 +4060,11 @@ function onClick(e) {
   if (t.closest('[data-pnew]')) return openPlanForm(null); // PLAN-14
   if (t.closest('[data-pmenu]')) return openPlanMenu(S.ptab); // PLAN-18
   if (t.closest('[data-padd]')) return openPlanPicker(S.ptab);
+  if (t.closest('[data-preset]')) { // 0.1.21 change 3: back to the automatic fill, at once, with Undo; never touches entries or ticks
+    const tm = S.ptab === 'tomorrow', d = tm ? tmrDay() : today(), name = tm ? "What's on tomorrow" : "What's on today";
+    if (!C.resetDayList(S.db, d, new Date(), true)) return toast('Nothing to reset');
+    return act('day-reset', () => C.resetDayList(S.db, d, new Date()), '↺ Reset "' + name + '"');
+  }
   if (t.closest('[data-poff]')) { // MR-45: show or tuck away the plans that don't run today
     const offSel = S.ptab !== 'today' && S.db.plans[S.ptab] && !C.planActiveOn(S.db.plans[S.ptab], S.viewDay);
     const open = !!S.offPlans || offSel; S.offPlans = !open; S.revealOff = !open; if (open && offSel) S.ptab = 'today';
