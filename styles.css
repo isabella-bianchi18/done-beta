@@ -612,6 +612,8 @@ input.vh, .vh { position: absolute !important; left: 0; top: 0; width: 1px !impo
 #daypicker { height: 40px; } #daypicker[hidden] { display: none; } /* WB-2 */ #daypicker .dlab { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
 #daypicker .dtoday { font-size: .9rem; font-weight: 700; color: var(--accent-dark); background: var(--accent-soft); border-radius: 20px; padding: 0 12px; min-height: 40px; min-width: 44px; flex: none; }
 #daypicker .dsep { color: var(--dim); } #daypicker .dday { overflow: hidden; text-overflow: ellipsis; }
+#daypicker .dtoday.dwas { flex: 0 1000 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #daypicker .dlab .dday { flex: 0 1 auto; min-width: 0; } /* 0.1.23 change 4: "I was away" shrinks (to its 44 px) before the date is cut; ↩ Today never shrinks */
+#daypicker .dlab .dtoday { font-size: .72rem; padding: 0 4px; flex-shrink: 0; } /* 0.1.24: past-day buttons smaller so this year's dates fit at 390 px; the buttons stay whole and only the date may end in "…" */
 /* WB-3: History's "Today" button sits at the end of the calendar's key row, a 40 px tap target */
 .hcal .hkey:has(.htoday) { align-items: center; }
 .hkey .htoday { margin-left: auto; min-height: 40px; min-width: 64px; font-weight: 700; color: var(--accent-dark); }

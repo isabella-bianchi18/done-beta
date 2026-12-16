@@ -757,7 +757,7 @@ function renderHeader() {
   // so nothing above or below it moves and nothing is covered (there is no separate past-day banner any more)
   $('daypicker').innerHTML = '<button data-day="-1" aria-label="Previous day">◀</button><span class="dlab">' +
     // I (Dec 2): tapping the date opens a small calendar to jump to any past day, with a month / year grid
-    (d === t ? '<button type="button" class="djump" data-jump aria-label="Pick a day">' + esc(C.pickerLabel(d, t)) + '</button>' : '<button type="button" class="dtoday" data-back-today aria-label="Back to today">↩ Today</button><span class="dsep">·</span><button type="button" class="dday djump" data-jump aria-label="Pick a day">' + esc(C.pickerLabel(d, t).replace(/^(Yesterday|Today) · /, '')) + '</button>') +
+    (d === t ? '<button type="button" class="djump" data-jump aria-label="Pick a day">' + esc(C.pickerLabel(d, t)) + '</button>' : '<button type="button" class="dtoday dwas" data-iwas>' + (C.awayOn(S.db, d) ? 'I wasn\'t away' : 'I was away') + '</button><span class="dsep">·</span><button type="button" class="dday djump" data-jump aria-label="Pick a day">' + esc(C.pickerLabel(d, t).replace(/^(Yesterday|Today) · /, '')) + '</button>' + '<span class="dsep">·</span><button type="button" class="dtoday" data-back-today aria-label="Back to today">↩ Today</button>') +
     '</span><button data-day="1" aria-label="Next day" ' + (d >= t ? 'disabled' : '') + '>▶</button>';
 }
 function renderBanners() {
@@ -2120,7 +2120,7 @@ function restingHtml(r, key) {
   const open = !!S.expanded[key] || !!S.q.trim();
   const items = open ? r.items : r.items.slice(0, 3);
   let h = '<h4 class="rest">' + esc(r.label) + '</h4><div class="restlist">' + items.map(x => restCard(x.task, x.state)).join('');
-  if (r.items.length > 3) h += '<button class="more" data-expand="' + key + '">' + (open ? '▼ Show fewer' : '▶ ' + (r.items.length - 3) + ' more (' + r.skipped + ' skipped)') + '</button>';
+  if (r.items.length > 3) h += '<button class="more" data-expand="' + key + '">' + (open ? '▲ Show fewer' : '▶ ' + (r.items.length - 3) + ' more (' + r.skipped + ' skipped)') + '</button>';
   return h + '</div>';
 }
 function restWhy(t, s) {
@@ -3748,6 +3748,8 @@ function showCtx(t, x, y) { // TASK-33
 let G = null, dragJustEnded = 0, lastPointerType = 'mouse';
 const AFTER_DROP_MS = 400; // a click this soon after a drop never opens task detail (old bug C10)
 function onPointerDown(e) {
+  if (dragActive() && !e.isPrimary) { cancelDrags(); return; } // 0.1.23: a second finger cancels the drag (and starts nothing)
+  if (dragActive()) cancelDrags(); // 0.1.23: a new press while an old gesture is still open (its pointerup was lost): drop the old one
   lastPointerType = e.pointerType || 'mouse';
   if (e.button === 2) return;
   const chipEl = e.target.closest('.chip:not([data-pkcat])'); // 0.1.14 change 3: the picker's own category buttons aren't Tasks-tab chips
@@ -3929,6 +3931,24 @@ function endGesture() {
   cur.sw.querySelectorAll('.lay').forEach(l => { l.style.opacity = 0; });
   return cur;
 }
+/** 0.1.23 (Isabella: a second finger left the dragged row stuck in midair): every drag and hold here ends without applying
+ *  anything. Used for a second touch, touchcancel, pointercancel, the window losing focus, the page going hidden, and any tap
+ *  (a tab or screen switch) while a drag is still open. The item goes back where it was, nothing is saved, and any leftover
+ *  copy, gap or line is removed from the page. */
+const dragActive = () => !!(G || GG || PG || TG || MD || SD);
+function cancelDrags() {
+  const was = dragActive();
+  if (GG) { if (GG.line) GG.line.remove(); groupGestureEnd(); }
+  if (TG) tabGestureEnd();
+  if (PG) planGestureEnd();
+  if (G) endGesture();
+  if (MD) { const cur = MD; MD = null; cur.row.classList.remove('dragging'); if (S.tab === 'more') renderMore(); } // its row moved live: draw the saved order again
+  if (SD) { const cur = SD; SD = null; cur.row.classList.remove('lifted'); cur.list.querySelectorAll('.drop-before,.drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after')); }
+  clearTimeout(lp);
+  clearMarks();
+  document.querySelectorAll('.drag-clone, .drag-placeholder, .gdrop-line, #planlist h4.also.tmp').forEach(x => x.remove());
+  if (was) dragJustEnded = Date.now(); // the click the browser may still send is not a tap
+}
 function onPointerUp(e) {
   if (GG) return groupPointerUp(e);
   if (MD) return metricDragEnd(e);
@@ -4080,6 +4100,7 @@ function onClick(e) {
   const chipEl = t.closest('.chip:not([data-pkcat])');
   if (chipEl) { clearTimeout(lp); if (lpFired) { lpFired = false; return; } chipAct(chipEl, e.ctrlKey || e.metaKey); return; }
   const nav = t.closest('#nav button');
+  if (dragActive()) cancelDrags(); // 0.1.23: a tap (a tab or screen switch) while a drag is still open ends it first
   if (nav) {
     if (nav.dataset.tab === S.tab) { window.scrollTo(0, 0); if (S.tab === 'more') S.more = 'menu'; } // NAV-5
     const toH = nav.dataset.tab === 'history';
@@ -4104,6 +4125,7 @@ function onClick(e) {
   const day = t.closest('[data-day]');
   if (day && !day.disabled) return setViewDay(C.addDays(S.viewDay, +day.dataset.day));
   if (t.closest('[data-back-today]')) return setViewDay(today());
+  if (t.closest('[data-iwas]')) { const d = S.viewDay, was = C.awayOn(S.db, d); return act('away-day', () => C.toggleAwayDay(S.db, d, today(), new Date()), (was ? 'Not away on ' : 'Away on ') + C.fmtDay(d, today())); } // 0.1.23 change 2
   const stp = t.closest('[data-step]');
   if (stp) { // CHK-2: a step tick is its own undoable record and never completes the task
     const [tid, sid] = stp.dataset.step.split('|');
@@ -4210,6 +4232,7 @@ function checkDay() {
   if (!G && !PG && !inlineLog) S.lastHour = hr;
 }
 function onVisibility() {
+  if (document.hidden && dragActive()) cancelDrags(); // 0.1.23
   if (!S.db) return;
   if (document.hidden) { S.device.view = { day: S.viewDay, lastSeen: Date.now() }; saveDevice(); syncKick('hide'); return; }
   S.viewDay = C.restoreViewDay(S.device.view, new Date(), resetHour());
@@ -4222,7 +4245,10 @@ async function boot() {
   document.addEventListener('pointerdown', onPointerDown);
   document.addEventListener('pointermove', onPointerMove);
   document.addEventListener('pointerup', onPointerUp);
-  document.addEventListener('pointercancel', () => { if (GG) { if (GG.line) GG.line.remove(); groupGestureEnd(); } if (TG) tabGestureEnd(); if (PG) planGestureEnd(); if (G) { endGesture(); clearMarks(); } clearTimeout(lp); });
+  document.addEventListener('pointercancel', cancelDrags); // 0.1.23: every drag, the metric and step handles too
+  document.addEventListener('touchstart', e => { if (e.touches && e.touches.length > 1 && dragActive()) cancelDrags(); }, { passive: true }); // 0.1.23: a second finger
+  document.addEventListener('touchcancel', () => { if (dragActive()) cancelDrags(); });
+  window.addEventListener('blur', () => { if (dragActive()) cancelDrags(); });
   // MR-31 (Isabella: nothing ever zooms). iOS Safari can ignore user-scalable=no, so pinch gestures and two-finger moves
   // are cancelled here too. One-finger moves (scroll, swipe, drag) are left alone.
   ['gesturestart', 'gesturechange'].forEach(n => document.addEventListener(n, e => e.preventDefault(), { passive: false }));

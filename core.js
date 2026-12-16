@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.22'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.24'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -935,7 +935,7 @@ function taskState(db, task, viewDay, now) {
     s.sleeping = oneTimeAsleep(task, viewDay);
     if (task.dueDate) s.dueDateIn = daysBetween(viewDay, task.dueDate); // DUE-2: 0 = due today, < 0 = overdue
   } else if (task.type === 'recurring') {
-    const r = recurInfo(task, cs, viewDay, createdDayOf(db, task), d => awayOn(db, d));
+    const r = recurInfo(task, cs, viewDay, createdDayOf(db, task), d => awaySched(db, d));
     s.never = r.never; s.dueIn = r.dueIn; s.paused = !!r.paused;
     s.sleeping = !!r.sleeping; // 0.1.11 change 8: put to sleep until a later day
     s.resting = !r.due && !early && !s.sleeping;
@@ -1028,7 +1028,7 @@ function dueAtStart(db, task, day, evenHidden, byType) { // for the day snapshot
     return (task.autoToday === true || (!!task.dueDate && daysBetween(day, task.dueDate) <= 1)) && !oneTimeFinished(task, before) && !oneTimeAsleep(task, day); // 0.1.21 change 1: "automatically: Yes" every day until finished
   if (task.type !== 'recurring') return false;
   if (task.dueEarlyDay === day) return true;
-  return recurInfo(task, before, day, createdDayOf(db, task), d => awayOn(db, d)).due;
+  return recurInfo(task, before, day, createdDayOf(db, task), d => awaySched(db, d)).due;
 }
 
 // ---------------------------------------------------------------- checklist steps (CHK-*)
@@ -1539,7 +1539,41 @@ function themeVars(name) { // CSS variables a theme sets; null for Default (the 
 }
 
 // ---------------------------------------------------------------- Away mode (achievements-prep W1-W5; AWAY-1..12)
-const awaysLive = db => Object.values(db.aways || {}).filter(live);
+const awaysLive = db => Object.values(db.aways || {}).filter(a => live(a) && !a.off); // 0.1.23: `off` = every day of it was un-marked by "I wasn't away"
+/** 0.1.23 change 2: "Away" for recurring schedules ("pauses while away"). "I was away" never shifts a schedule after the fact,
+ *  so schedules read a trip's range as it was before that button first touched it (`sched`; a record without it uses its
+ *  own range; a record the button made has sched null and never counts here). */
+function awaySched(db, day) {
+  return Object.values(db.aways || {}).filter(live).some(a => { const r = a.sched === undefined ? (a.off ? null : a) : a.sched; return !!r && r.from <= day && day <= r.to; });
+}
+/** 0.1.23 change 2 (Isabella): "I was away" / "I wasn't away" on a past day. Marks that one day Away, joining a trip that ends
+ *  the day before or starts the day after (both: one trip), or takes just that day out of the trip(s) covering it (the middle
+ *  of a trip splits in two). Only a past day; startAway still refuses a manual trip that starts in the past. */
+function toggleAwayDay(db, day, today, now) {
+  if (!isDayKey(day) || !(day < today)) return { ok: false, reason: 'past-only' };
+  const freeze = a => (a.sched === undefined ? { sched: { from: a.from, to: a.to } } : {}); // keep its schedule range as it was
+  const prev = addDays(day, -1), next = addDays(day, 1);
+  if (awayOn(db, day)) {
+    awaysLive(db).filter(a => a.from <= day && day <= a.to).forEach(a => {
+      const f = freeze(a);
+      if (a.from === day && a.to === day) update(db, 'aways', a.id, Object.assign(f, { off: true }), now);
+      else if (a.from === day) update(db, 'aways', a.id, Object.assign(f, { from: next }), now);
+      else if (a.to === day) update(db, 'aways', a.id, Object.assign(f, { to: prev }), now);
+      else { // the middle: the first part keeps the record, the rest is a new one with the same schedule range
+        const sched = a.sched === undefined ? { from: a.from, to: a.to } : a.sched;
+        update(db, 'aways', a.id, { sched, to: prev }, now);
+        touch(db, 'aways', { id: rid('aw'), from: next, to: a.to, welcomed: a.welcomed, sched: null, deletedAt: null }, now); // the schedule range stays on the first part only
+      }
+    });
+    return { ok: true, away: false };
+  }
+  const before = awaysLive(db).find(a => a.to === prev), after = awaysLive(db).find(a => a.from === next);
+  if (before && after) { update(db, 'aways', before.id, Object.assign(freeze(before), { to: after.to, welcomed: before.welcomed && after.welcomed }), now); update(db, 'aways', after.id, Object.assign(freeze(after), { off: true }), now); }
+  else if (before) update(db, 'aways', before.id, Object.assign(freeze(before), { to: day }), now);
+  else if (after) update(db, 'aways', after.id, Object.assign(freeze(after), { from: day }), now);
+  else touch(db, 'aways', { id: rid('aw'), from: day, to: day, welcomed: true, sched: null, deletedAt: null }, now); // no Welcome back for a day already past
+  return { ok: true, away: true };
+}
 function awayOn(db, day) { return awaysLive(db).some(a => a.from <= day && day <= a.to); } // From..To inclusive; overlapping ranges from two devices are fine
 function activeAway(db, today) { return awaysLive(db).filter(a => a.from <= today && today <= a.to).sort((a, b) => (a.to < b.to ? 1 : -1))[0] || null; }
 function nextAway(db, today) { return awaysLive(db).filter(a => a.from > today).sort((a, b) => (a.from < b.from ? -1 : 1))[0] || null; } // Q12: a trip planned ahead
@@ -1555,13 +1589,13 @@ function changeAway(db, id, to, today, now) { // Q15: a new end date
   const a = db.aways[id]; if (!live(a)) return { ok: false, reason: 'gone' };
   if (!isDayKey(to) || to < a.from || to < today) return { ok: false, reason: 'order' };
   if (awaysLive(db).some(x => x.id !== id && x.from <= to && a.from <= x.to)) return { ok: false, reason: 'overlap' };
-  return { ok: true, away: update(db, 'aways', id, { to }, now) };
+  return { ok: true, away: update(db, 'aways', id, Object.assign({ to }, a.sched ? { sched: { from: a.sched.from, to } } : {}), now) }; // 0.1.23: a frozen schedule range follows the new end
 }
 function endAway(db, today, now) { // Q10: today is a normal day again; a trip that started today is removed (Undo restores it)
   const a = activeAway(db, today); if (!a) return { ok: false };
   const y = addDays(today, -1);
   if (y < a.from) { softDelete(db, 'aways', a.id, now); return { ok: true, removed: true, away: a }; }
-  return { ok: true, away: update(db, 'aways', a.id, { to: y, welcomed: true }, now) }; // T2: End now says Welcome back itself
+  return { ok: true, away: update(db, 'aways', a.id, Object.assign({ to: y, welcomed: true }, a.sched ? { sched: { from: a.sched.from, to: y } } : {}), now) }; // T2; 0.1.23: a frozen schedule range follows: End now says Welcome back itself
 }
 function cancelAway(db, id, now) { return live(db.aways[id]) ? softDelete(db, 'aways', id, now) : null; } // Q12: a planned trip
 function awayCounts(db) { return Object.values(db.tasks).filter(t => live(t) && !t.archived && t.type === 'recurring' && t.awayMode === 'pause').length; }
@@ -3087,7 +3121,7 @@ const api = {
   insRule, insightsAverage, byWeekday, byCategory, localHour, isBackdated, byTimeBlock, BLOCKS, convertTechs, techsList, addTechUse, addTech, deleteTech, deleteTechUse,
   backupFile, EXPORT_COLS, exportRows, toCsv, REPORT_PARTS, reportModel, HABIT_STATES, habitBox, habitTracker,
   THEMES, CAT_COLORS_BY_THEME, THEME_LABELS, seasonalTheme, resolveTheme, themeVars,
-  awayOn, activeAway, nextAway, startAway, changeAway, endAway, cancelAway, awayCounts, welcomeDue, markWelcomed, taskStreak,
+  awayOn, awaySched, toggleAwayDay, activeAway, nextAway, startAway, changeAway, endAway, cancelAway, awayCounts, welcomeDue, markWelcomed, taskStreak,
   DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, seedDec2Badges, quietSeen, timerEarnsWhenDone, timerAsksDone, autoTodayOf, autoTodayDefault, BADGES_DEC2, needsSeed, afterChange, softDelete,
   entrySeconds, fmtDuration, childrenOf, historyDay, historyMonth, completeStreak, deleteEntry, restoreEntry,
   recurInfo, stepCycleStart, stepsState, toggleStep, addStep, renameStep, removeStep, moveStep,
