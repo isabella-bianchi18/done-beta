@@ -4,7 +4,7 @@
 (function (root) {
 'use strict';
 
-const VERSION = '0.1.24'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
+const VERSION = '0.1.25'; // +1 patch for each GitHub upload copy only (Isabella, Dec 1). The ONE place the version lives: tools\stamp.js copies it into the ?v= tags (0.1.11)
 const APP_NAME = 'Done!'; // Isabella (Dec 2): the app is "Done!" now. Storage names below keep "dbeta" so her data stays where it is.
 // Every storage name Beta uses. All carry the Beta-only prefix; none starts with the old app's prefix.
 const STORAGE = {
@@ -1826,6 +1826,23 @@ function historyMonth(db, y, m, cat) { // one item per day; level 0..4 follows P
   out.forEach(x => { const lv = top && x.points > 0 ? Math.ceil(x.points / top * 4) : 0; x.level = Math.min(4, lv); });
   return out;
 }
+/** 0.1.25 change 1: History search. Every live entry whose name contains q (case-insensitive), all dates, newest first, with
+ *  the History category filter. A plan session's own line is not a match (its name is the plan's); its lines are, with the
+ *  session as `session`. Lines of a deleted session are left out, as History leaves them out. An empty q matches nothing. */
+function historySearch(db, q, cat) {
+  const s = String(q || '').trim().toLowerCase(), out = [];
+  if (!s) return out;
+  Object.values(db.entries).forEach(e => {
+    if (!live(e) || e.kind === 'session' || e.kind === 'spent') return;
+    if (cat && cat !== 'all' && e.category !== cat) return;
+    if (String(e.name || '').toLowerCase().indexOf(s) < 0) return;
+    const sess = e.sessionId ? db.entries[e.sessionId] : null;
+    if (e.sessionId && !(sess && live(sess))) return;
+    out.push({ entry: e, session: sess });
+  });
+  out.sort((a, b) => (a.entry.day !== b.entry.day ? (a.entry.day < b.entry.day ? 1 : -1) : a.entry.at < b.entry.at ? 1 : a.entry.at > b.entry.at ? -1 : 0));
+  return out;
+}
 function completeStreak(db, today, opts) { // HIST-2: complete days in a row; an unfinished today and an incomplete Away day are stepped over
   const away = opts && opts.isAway || (d => awayOn(db, d)); // W2: Away days by default, so no screen can forget them
   let first = today; Object.values(db.entries).forEach(e => { if (live(e) && e.day < first) first = e.day; });
@@ -3123,7 +3140,7 @@ const api = {
   THEMES, CAT_COLORS_BY_THEME, THEME_LABELS, seasonalTheme, resolveTheme, themeVars,
   awayOn, awaySched, toggleAwayDay, activeAway, nextAway, startAway, changeAway, endAway, cancelAway, awayCounts, welcomeDue, markWelcomed, taskStreak,
   DAILY_ACH, dailyAchievements, dailyCounts, BADGES, badgeStatus, newBadges, HS_LABELS, highScores, beatenRecord, levelOf, levelUp, seedBadges, seedDec2Badges, quietSeen, timerEarnsWhenDone, timerAsksDone, autoTodayOf, autoTodayDefault, BADGES_DEC2, needsSeed, afterChange, softDelete,
-  entrySeconds, fmtDuration, childrenOf, historyDay, historyMonth, completeStreak, deleteEntry, restoreEntry,
+  entrySeconds, fmtDuration, childrenOf, historyDay, historyMonth, historySearch, completeStreak, deleteEntry, restoreEntry,
   recurInfo, stepCycleStart, stepsState, toggleStep, addStep, renameStep, removeStep, moveStep,
   BACKUPS_KEPT, backupOf, backupBefore, backupDue, pruneBackups, backupToDropForSpace, restoreBackup,
   applyChip, matchTask, buildTasksView,

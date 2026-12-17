@@ -915,12 +915,51 @@ function histRow(r, stepsBy) {
   return '<button type="button" class="hrow" data-hentry="' + esc(e.id) + '"><span class="hmain"><b>' + cat + icon + esc(e.name || '') + '</b><span>' + esc(sub) + '</span>' +
     (e.note ? '<span class="hnote">📝 ' + esc(e.note) + '</span>' : '') + st + '</span>' + pts + '</button>';
 }
+// 0.1.25 change 1 (Isabella): History search. 🔍 in the header opens the shared search box; a non-empty search lists the
+// matching entries (C.historySearch) in place of the calendar and day, 100 at a time; a row opens its day. While the box is
+// open only #hbody is redrawn, so the field keeps its focus and the keyboard stays up.
+function histStreakHtml() { const sk = historyStreak(); return '🔥 Current: <b>' + sk.current + '</b> · 🏆 Longest: <b>' + sk.longest + '</b>'; }
+function histChips(cat) {
+  const cats = [['all', 'All', ''], ...C.CATS.map(k => [k, C.CAT_LABEL[k], CAT_ICON[k] + ' '])];
+  return '<div class="prow4 hcats">' + cats.map(([k, l, i]) => '<button class="chip' + (cat === k ? ' on' : '') + (k !== 'all' ? ' c-' + k : '') + '" data-hcat="' + k + '"><b>' + i + esc(l) + '</b></button>').join('') + '</div>';
+}
+function histSearchRow({ entry: e, session }) { // the History row look, with the date first and the plan session's name
+  const icon = e.kind === 'timer' ? (e.pomo ? '🍅 ' : '⏱️ ') : e.kind === 'bonus' ? '🎯 ' : '', cat = e.category ? '<span class="dot cat-' + e.category + '"></span>' : '';
+  const dt = new Date(e.day + 'T12:00'), date = dt.toLocaleDateString([], Object.assign({ weekday: 'short', month: 'short', day: 'numeric' }, e.day.slice(0, 4) !== today().slice(0, 4) ? { year: 'numeric' } : {}));
+  const sub = [date, histTime(e), e.kind === 'quick' ? 'Quick Log' : '', histAmount(e)].filter(Boolean).join(' · ');
+  return '<button type="button" class="hrow" data-hgo="' + esc(e.day) + '"><span class="hmain"><b>' + cat + icon + esc(e.name || '') + '</b><span>' + esc(sub) + '</span>' +
+    (session ? '<span class="hnote">' + (session.pomo ? '🍅' : '⏱️') + ' ' + esc(sessTitle(session)) + '</span>' : '') +
+    (e.note ? '<span class="hnote">📝 ' + esc(e.note) + '</span>' : '') + '</span>' + (e.points ? '<span class="hpts">+' + e.points + '</span>' : '') + '</button>';
+}
+function histResults(q, cat) {
+  const all = C.historySearch(S.db, q, cat), n = S.hLimit || 100, rows = all.slice(0, n);
+  return '<section class="fcard hday hres">' + (rows.length ? rows.map(histSearchRow).join('') +
+    (all.length > n ? '<button type="button" class="more" data-hmore>Show more</button>' : '') : '<div class="empty">No matches</div>') + '</section>';
+}
+function histInput(e) {
+  S.hq = e.target.value; S.hLimit = 100;
+  if (!S.hq && !(e instanceof InputEvent)) S.hClose = true; // the ✕ (searchClear sends a plain Event): close the box once its click is over
+  renderHistory();
+}
+document.addEventListener('click', e => { // after searchClear (registered earlier): the ✕'s own click closes the box, so nothing under it moves before the press ends
+  if (!S.hClose) return; S.hClose = false;
+  if (e.target.closest && e.target.closest('#pane-history .srch')) { S.hOpen = false; S.hq = ''; renderHistory(); } // the ✕ hides once the field is empty, so its click can land on the field
+}, true);
 function renderHistory() {
+  const p = $('pane-history'), inp = $('hq');
+  if (S.hOpen && inp && p.contains(inp)) { $('hstreak').innerHTML = histStreakHtml(); $('hbody').innerHTML = historyBody(); return; }
+  p.innerHTML = '<div class="hhead"><div class="hstreak" id="hstreak">' + histStreakHtml() + '</div><button type="button" class="opt hsrch" data-hsearch aria-label="Search History">🔍</button></div>' +
+    (S.hOpen ? searchBox('<input class="search" id="hq" type="search" placeholder="Search History" autocomplete="off" aria-label="Search History">') : '') + '<div id="hbody">' + historyBody() + '</div>';
+  if (S.hOpen) { const i = $('hq'); i.value = S.hq || ''; i.addEventListener('input', histInput); }
+}
+function historyBody() {
+  const q = S.hOpen ? String(S.hq || '').trim() : '';
+  if (q) return histChips(S.hcat || 'all') + histResults(q, S.hcat || 'all');
   // P-BUG-7 (Isabella, 0.1.8): History keeps its own selected day (S.hDay, today when first opened); picking a day here
   // never moves the Plan / Tasks / Metrics day, and their day picker doesn't move History's
-  const p = $('pane-history'), td = today(), vd = S.hDay = S.hDay && S.hDay <= td ? S.hDay : td, cat = S.hcat || 'all';
+  const td = today(), vd = S.hDay = S.hDay && S.hDay <= td ? S.hDay : td, cat = S.hcat || 'all';
   if (!S.hmonth) { S.hmonth = vd.slice(0, 8) + '01'; S.hSel = true; }
-  const mp = C.parseDay(S.hmonth), canNext = S.hmonth < td.slice(0, 8) + '01', sk = historyStreak();
+  const mp = C.parseDay(S.hmonth), canNext = S.hmonth < td.slice(0, 8) + '01';
   const prevM = mp.m === 1 ? (mp.y - 1) + '-12-01' : C.dayKey(mp.y, mp.m - 1, 1), nextM = mp.m === 12 ? (mp.y + 1) + '-01-01' : C.dayKey(mp.y, mp.m + 1, 1);
   const month = C.historyMonth(S.db, mp.y, mp.m, cat), sel = S.hSel && vd.slice(0, 8) + '01' === S.hmonth ? vd : '';
   let cal = C.weekLetters(S.db).map(w => '<div class="hw">' + w + '</div>').join('');
@@ -930,12 +969,10 @@ function renderHistory() {
     cal += '<button type="button" class="hsq lv' + x.level + (x.complete ? ' comp' : '') + (x.day === td ? ' today' : '') + (x.day === sel ? ' sel' : '') + '"' + (fut ? ' disabled' : ' data-hday="' + x.day + '"') + '>' +
       '<b>' + +x.day.slice(8) + '</b>' + (x.points ? '<span>' + x.points + '</span>' : '') + '</button>'; // Q12: points only
   });
-  const cats = [['all', 'All', ''], ...C.CATS.map(k => [k, C.CAT_LABEL[k], CAT_ICON[k] + ' '])];
-  let h = '<div class="hstreak">🔥 Current: <b>' + sk.current + '</b> · 🏆 Longest: <b>' + sk.longest + '</b></div>' +
-    '<div class="mhead hmonth"><button class="opt" data-hmonth="' + prevM + '" aria-label="Previous month">◀</button><button type="button" class="hmtitle" data-hjump aria-label="Pick a month"><b>' + C.MONTH_LONG[mp.m - 1] + ' ' + mp.y + '</b> ▾</button><button class="opt" ' + (canNext ? 'data-hmonth="' + nextM + '"' : 'disabled') + ' aria-label="Next month">▶</button></div>' +
+  let h = '<div class="mhead hmonth"><button class="opt" data-hmonth="' + prevM + '" aria-label="Previous month">◀</button><button type="button" class="hmtitle" data-hjump aria-label="Pick a month"><b>' + C.MONTH_LONG[mp.m - 1] + ' ' + mp.y + '</b> ▾</button><button class="opt" ' + (canNext ? 'data-hmonth="' + nextM + '"' : 'disabled') + ' aria-label="Next month">▶</button></div>' +
     '<div class="fcard hcal"><div class="hgrid">' + cal + '</div><div class="hkey">' + /* Dec 2 (Isabella): no colour key under the calendar; the row keeps only "Today" */
       '<button type="button" class="opt htoday" data-htoday' + (vd === td && S.hmonth === td.slice(0, 8) + '01' ? ' disabled' : '') + '>Today</button></div></div>' + // WB-3: the quick way back, now that History has no day picker
-    '<div class="prow4 hcats">' + cats.map(([k, l, i]) => '<button class="chip' + (cat === k ? ' on' : '') + (k !== 'all' ? ' c-' + k : '') + '" data-hcat="' + k + '"><b>' + i + esc(l) + '</b></button>').join('') + '</div>';
+    histChips(cat);
   if (sel) {
     const d = C.historyDay(S.db, sel, cat), stepsBy = {};
     Object.values(S.db.marks).forEach(m => { if (C.live(m) && m.kind === 'step' && m.day === sel) { const t = S.db.tasks[m.taskId], s = t && (t.steps || []).find(x => x.id === m.stepId); if (s) stepsBy[m.taskId] = (stepsBy[m.taskId] ? stepsBy[m.taskId] + ' · ' : '') + s.text; } });
@@ -944,7 +981,7 @@ function renderHistory() {
       '<div class="hsum">✨ ' + d.summary.points + ' pts · ✅ ' + plural(d.summary.done, 'task') + ' · ⏱ ' + esc(C.fmtSecs(d.summary.seconds)) + ' logged</div>' +
       (d.rows.length ? d.rows.map(r => histRow(r, stepsBy)).join('') : '<div class="empty">No activity.</div>') + '</section>'; // HIST-17
   }
-  p.innerHTML = h;
+  return h;
 }
 
 // ---------------------------------------------------------------- Plan tab (slice 2, step 2.3: read-only view + ticking; PLAN-1..8, PLAN-24, PLAN-39)
@@ -4050,7 +4087,7 @@ function edgeSpeed(y) {
 }
 // chips: tap switches, long-press adds (TASK-4)
 let lp = null, lpFired = false;
-function chipDown(el) { lpFired = false; clearTimeout(lp); if (el.dataset.pcat || el.dataset.key === 'all' || el.dataset.row === 'archived') return; lp = setTimeout(() => { lpFired = true; buzz(); chipAct(el, true); }, 500); }
+function chipDown(el) { lpFired = false; clearTimeout(lp); if (el.dataset.pcat || el.dataset.hcat || el.dataset.key === 'all' || el.dataset.row === 'archived') return; lp = setTimeout(() => { lpFired = true; buzz(); chipAct(el, true); }, 500); }
 function chipAct(el, multi) { S.F = C.applyChip(S.F, el.dataset.row, el.dataset.key, multi); renderTasksBody(); }
 
 // ---------------------------------------------------------------- one delegated click handler
@@ -4117,6 +4154,9 @@ function onClick(e) {
   if (t.closest('[data-jump]')) return openJump('day'); // I
   if (t.closest('[data-hjump]')) return openJump('month'); // I
   if (t.closest('[data-htoday]')) { S.hmonth = null; S.hSel = true; S.hDay = today(); return renderHistory(); } // WB-3: back to today's month, today selected
+  if (t.closest('[data-hsearch]')) { if (!S.hOpen) { S.hOpen = true; S.hq = ''; S.hLimit = 100; renderHistory(); } const q = $('hq'); if (q) q.focus(); return; } // 0.1.25: focus in the tap, so the keyboard opens
+  if (t.closest('[data-hmore]')) { S.hLimit = (S.hLimit || 100) + 100; return renderHistory(); }
+  const hg = t.closest('[data-hgo]'); if (hg) { S.hOpen = false; S.hq = ''; S.hSel = true; S.hDay = hg.dataset.hgo; S.hmonth = S.hDay.slice(0, 8) + '01'; renderHistory(); window.scrollTo(0, 0); return; } // a result opens its day
   const hd = t.closest('[data-hday]'); if (hd) { S.hSel = true; S.hDay = hd.dataset.hday; return renderHistory(); } // HX-5: a square picks History's day (P-BUG-7: not the app's viewed day)
   const hm = t.closest('[data-hmonth]'); if (hm) { S.hmonth = hm.dataset.hmonth; S.hSel = false; return renderHistory(); } // HIST-1: changing month clears the selection
   const hc = t.closest('[data-hcat]'); if (hc) { S.hcat = hc.dataset.hcat; return renderHistory(); } // HIST-5/6: kept in memory, All on reload

@@ -439,6 +439,7 @@ input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: t
 .tpadj { width: 32px; height: 32px; border-radius: 50%; border: none; background: var(--accent-soft); color: var(--accent-dark); font-weight: 700; font-size: 1rem; cursor: pointer; padding: 0; flex: none; }
 /* HX-5 History tab (history-prep\mock-history.html; squares show points only, four shades by points: Q12, Q14) */
 .hstreak { text-align: center; font-size: .95rem; margin: 6px 0 4px; }
+.hhead { display: flex; align-items: center; gap: 8px; } .hhead .hstreak { flex: 1; min-width: 0; } .hhead .hsrch { flex: none; min-width: 40px; min-height: 40px; padding: 4px 10px; } #pane-history .srch { margin: 4px 0 6px; } /* 0.1.25: History search */
 .hmonth { margin: 6px 0 8px; } .hmonth b { color: var(--accent-dark); font-size: 1.1rem; }
 .hcal { padding: 12px 8px 10px; }
 .hgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
