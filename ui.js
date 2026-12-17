@@ -2560,24 +2560,46 @@ function openLogSheet(t) {
   };
 }
 
+// ADD-9 points calculator, shared by the Add / Edit form and Quick Log (0.1.26 change 1). min: the minutes box's start value
+function calcHtml(min, ann, imp) {
+  const sel = cur => i => (i + 1 === (+cur || 3) ? ' selected' : ''), a = sel(ann), b = sel(imp);
+  return '<div class="calc"><div class="inl"><input name="c_min" type="number" min="0" placeholder="minutes" value="' + esc(min) + '"> min</div>' +
+    // MR-26: the old app's labels and order exactly ("3 – Moderate"), 3 selected by default
+    '<label>Annoyance</label><select name="c_ann">' + ['Breeze', 'Mild', 'Moderate', 'Draining', 'Agonizing'].map((l, i) => '<option value="' + (i + 1) + '"' + a(i) + '>' + (i + 1) + ' – ' + l + '</option>').join('') + '</select>' +
+    '<label>Importance</label><select name="c_imp">' + ['Nice-to-have', 'Helpful', 'Important', 'Urgent', 'Critical'].map((l, i) => '<option value="' + (i + 1) + '"' + b(i) + '>' + (i + 1) + ' – ' + l + '</option>').join('') + '</select>' +
+    '<div class="inl"><span class="hint" data-sugg="1"></span><button type="button" class="opt" data-f="usecalc">Use it</button></div></div>';
+}
+function calcSugg(box) {
+  const sugg = box.querySelector('[data-sugg]'); if (!sugg) return;
+  const m = +box.querySelector('[name="c_min"]').value || 0, a = +box.querySelector('[name="c_ann"]').value, i = +box.querySelector('[name="c_imp"]').value;
+  sugg.textContent = 'Suggested: ' + Math.round(m / 15 * a + i) + ' pts'; sugg.dataset.val = Math.round(m / 15 * a + i);
+}
+
 // ---------------------------------------------------------------- Quick Log (TASK-44..46)
 function openQuickLog() {
-  const st = { cat: lastCat(), what: 'none' };
+  const st = { cat: lastCat(), what: 'none', calcOpen: false };
   const draw = () => {
     const keep = id => esc(($(id) || {}).value || '');
+    const cv = n => { const el = document.querySelector('#sheet [name="' + n + '"]'); return el ? el.value : ''; }; // the calculator's own values survive a redraw
+    const qMin = () => { const h = +(($('q_h') || {}).value || 0), m = +(($('q_m') || {}).value || 0); return st.what === 'time' && h * 60 + m > 0 ? String(h * 60 + m) : ''; };
+    const calc = st.calcOpen ? (document.querySelector('#sheet [name="c_min"]') ? calcHtml(cv('c_min'), cv('c_ann'), cv('c_imp')) : calcHtml(qMin())) : '';
     openSheet('<h3>⚡ Quick Log</h3><label>What did you do?</label><input id="q_n" autocapitalize="sentences" value="' + keep('q_n') + '">' +
       '<label>Category</label>' + opts('cat', C.CATS.map(k => [k, C.CAT_LABEL[k]]), st.cat) +
       '<label>Log an amount (optional)</label>' + opts('what', [['none', 'No'], ['time', 'Time'], ['count', 'Count']], st.what) +
       (st.what === 'time' ? '<div class="inl"><input id="q_h" type="number" min="0" placeholder="h" value="' + keep('q_h') + '"><input id="q_m" type="number" min="0" placeholder="min" value="' + keep('q_m') + '"></div>' : '') +
       (st.what === 'count' ? '<div class="inl"><input id="q_c" type="number" min="1" placeholder="how many" value="' + keep('q_c') + '"><input id="q_u" placeholder="unit, e.g. pages" value="' + keep('q_u') + '"></div>' : '') +
       '<label>Points (optional)</label><input id="q_p" type="number" min="0" placeholder="Leave blank for none" value="' + keep('q_p') + '">' +
+      '<button type="button" class="link" data-f="calc">💡 ' + (st.calcOpen ? 'Hide calculator' : 'Suggest points') + '</button>' + calc +
       '<label>Note (optional)</label><input id="q_note" maxlength="200" value="' + keep('q_note') + '">' +
       '<div class="hint">Will be recorded on: ' + esc(C.fmtDay(S.viewDay, today())) + '</div>' +
       '<div class="btns"><button class="sec" data-q="cancel">Cancel</button><button class="pri" data-q="go">Log it!</button></div>');
     const sh = $('sheet');
     const valid = () => { $('sheet').querySelector('[data-q="go"]').disabled = !$('q_n').value.trim(); };
-    sh.oninput = valid; valid();
+    sh.oninput = () => { valid(); calcSugg(sh); }; valid(); calcSugg(sh);
     sh.onclick = e => {
+      const cf = e.target.closest('[data-f]'); // 0.1.26 change 1: the Add form's calculator; "Use it" fills Points and closes it
+      if (cf && cf.dataset.f === 'calc') { st.calcOpen = !st.calcOpen; draw(); return; }
+      if (cf && cf.dataset.f === 'usecalc') { const v = +sh.querySelector('[data-sugg]').dataset.val || 0; st.calcOpen = false; draw(); $('q_p').value = v; return; }
       const o = e.target.closest('.opt');
       if (o) { st[o.parentNode.dataset.key] = o.dataset.v; draw(); return; }
       const b = e.target.closest('[data-q]'); if (!b || b.disabled) return;
@@ -2693,11 +2715,7 @@ function formHtml(st, mode) {
   {
     h += '<div class="hint" data-prev="1">' + esc(pointsPreview(st)) + '</div>';
     h += '<button type="button" class="link" data-f="calc">💡 ' + (st.calcOpen ? 'Hide calculator' : 'Suggest points') + '</button>';
-    if (st.calcOpen) h += '<div class="calc"><div class="inl"><input name="c_min" type="number" min="0" placeholder="minutes" value="30"> min</div>' +
-      // MR-26: the old app's labels and order exactly ("3 – Moderate"), 3 selected by default
-      '<label>Annoyance</label><select name="c_ann">' + ['Breeze', 'Mild', 'Moderate', 'Draining', 'Agonizing'].map((l, i) => '<option value="' + (i + 1) + '"' + (i === 2 ? ' selected' : '') + '>' + (i + 1) + ' – ' + l + '</option>').join('') + '</select>' +
-      '<label>Importance</label><select name="c_imp">' + ['Nice-to-have', 'Helpful', 'Important', 'Urgent', 'Critical'].map((l, i) => '<option value="' + (i + 1) + '"' + (i === 2 ? ' selected' : '') + '>' + (i + 1) + ' – ' + l + '</option>').join('') + '</select>' +
-      '<div class="inl"><span class="hint" data-sugg="1"></span><button type="button" class="opt" data-f="usecalc">Use it</button></div></div>';
+    if (st.calcOpen) h += calcHtml('30');
   }
   // ADV-1: every pane is always in the page and a tab switch only shows/hides them, so nothing typed is lost.
   // MR-43: task detail adds a third tab, Recent, with the latest entries (tap one to edit or delete it).
@@ -2779,7 +2797,7 @@ function bindForm(box, st, mode, onChange) {
     const probs = shownProblems(st, mode);
     if (onChange) onChange(probs);
     const sugg = box.querySelector('[data-sugg]');
-    if (sugg) { const m = +box.querySelector('[name="c_min"]').value || 0, a = +box.querySelector('[name="c_ann"]').value, i = +box.querySelector('[name="c_imp"]').value; sugg.textContent = 'Suggested: ' + Math.round(m / 15 * a + i) + ' pts'; sugg.dataset.val = Math.round(m / 15 * a + i); } // ADD-9
+    if (sugg) calcSugg(box); // ADD-9
   };
   box.oninput = e => {
     if (e.target.name === 'dueDate') { // 0.1.11 change 14: Sleep until can't go past the day before the due date
@@ -4088,6 +4106,19 @@ function edgeSpeed(y) {
 // chips: tap switches, long-press adds (TASK-4)
 let lp = null, lpFired = false;
 function chipDown(el) { lpFired = false; clearTimeout(lp); if (el.dataset.pcat || el.dataset.hcat || el.dataset.key === 'all' || el.dataset.row === 'archived') return; lp = setTimeout(() => { lpFired = true; buzz(); chipAct(el, true); }, 500); }
+/** 0.1.26 change 2: a tap on the bottom tab already shown puts that tab's own screen state back to how the app opens it.
+ *  Screen state only, never data; the timer and the other tabs are left as they are. */
+function resetTab(tab) {
+  if (tab === 'tasks') {
+    S.F = { cats: [], types: [], archived: false }; S.q = ''; S.expanded = {}; const s = $('search'); if (s) s.value = '';
+    Object.keys(S.openSteps).forEach(k => { if (!/^p:/.test(k)) delete S.openSteps[k]; }); // Tasks cards' steps; plan rows use "p:" keys
+  } else if (tab === 'plan') {
+    S.ptab = 'today'; S.pcat = 'all'; S.offPlans = false; S.revealOff = false; S.planScroll = {};
+    Object.keys(S.openSteps).forEach(k => { if (/^p:/.test(k)) delete S.openSteps[k]; });
+  } else if (tab === 'history') {
+    S.hOpen = false; S.hq = ''; S.hLimit = 100; S.hClose = false; S.hcat = 'all'; S.hDay = today(); S.hSel = true; S.hmonth = null;
+  } else if (tab === 'more') { S.insMode = undefined; S.tqOpen = null; }
+}
 function chipAct(el, multi) { S.F = C.applyChip(S.F, el.dataset.row, el.dataset.key, multi); renderTasksBody(); }
 
 // ---------------------------------------------------------------- one delegated click handler
@@ -4139,7 +4170,10 @@ function onClick(e) {
   const nav = t.closest('#nav button');
   if (dragActive()) cancelDrags(); // 0.1.23: a tap (a tab or screen switch) while a drag is still open ends it first
   if (nav) {
-    if (nav.dataset.tab === S.tab) { window.scrollTo(0, 0); if (S.tab === 'more') S.more = 'menu'; } // NAV-5
+    if (nav.dataset.tab === S.tab) { // NAV-5; 0.1.26 change 2: the tab goes back to how it looks when the app opens
+      if (inlineLog && inlineLog.isConnected && [...inlineLog.querySelectorAll('input,textarea')].some(i => i.value !== i.defaultValue)) return; // a log form with typed input stays open, untouched
+      closeInlineLog(); resetTab(S.tab); window.scrollTo(0, 0); if (S.tab === 'more') S.more = 'menu';
+    }
     const toH = nav.dataset.tab === 'history';
     if (toH && (S.tab === 'history' || !S.hLeftAt || Date.now() - S.hLeftAt > 60000)) S.hmonth = null; // NAV-5 / NAV-6: back to the viewed day's month, that day selected
     if (S.tab === 'history' && !toH) S.hLeftAt = Date.now();
@@ -4149,7 +4183,7 @@ function onClick(e) {
       const k = S.tabScroll[to]; S.tab = to; render();
       window.scrollTo(0, k && Date.now() - k.at <= 60000 ? k.y : 0); return;
     }
-    S.tab = to; render(); return;
+    S.tab = to; render(); window.scrollTo(0, 0); return; // the same tab again (a different one returned above)
   }
   if (t.closest('[data-jump]')) return openJump('day'); // I
   if (t.closest('[data-hjump]')) return openJump('month'); // I
